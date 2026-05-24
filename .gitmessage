@@ -1,0 +1,19 @@
+# === Conventional Commit Format ===
+# <type>(<scope>): <short summary>
+#   │       │           │
+#   │       │           └─► imperative, lowercase, no period
+#   │       │
+#   │       └─► optional scope: subsystem affected (e.g. renderer, cmake, deps)
+#   │
+#   └─► type: feat | fix | docs | style | refactor | perf | test | chore | build | ci
+#
+# <blank line>
+# <body — why, not what — wrap at 72 chars>
+#
+# <blank line>
+# <footer — e.g. BREAKING CHANGE:, Closes #123>
+#
+# === Examples ===
+# feat(renderer): add swapchain creation
+# fix(cmake): correct shader output directory
+# chore: update VMA submodule to latest

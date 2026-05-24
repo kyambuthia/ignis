@@ -1,0 +1,24 @@
+# Build
+build/
+cmake-build-*/
+out/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Compiled shaders
+*.spv
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dependencies (submodules — these are empty dirs in tree)
+deps/
+
+# Misc
+*.log
