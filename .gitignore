@@ -17,8 +17,5 @@ out/
 .DS_Store
 Thumbs.db
 
-# Dependencies (submodules — these are empty dirs in tree)
-deps/
-
 # Misc
 *.log
