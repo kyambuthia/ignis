@@ -50,13 +50,15 @@ int main()
                     running = false;
             }
             if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-                // Swapchain recreation will be triggered in draw()
+                // draw() rebuilds the swapchain from the window's pixel size
+                renderer.requestResize();
             }
         }
 
         if (!renderer.draw()) {
-            // Swapchain out of date — recreate (skip this frame)
-            continue;
+            // Fatal (device lost) — nothing left to render into
+            std::cerr << "[Ignis] Renderer stopped: unrecoverable draw failure." << std::endl;
+            running = false;
         }
     }
 

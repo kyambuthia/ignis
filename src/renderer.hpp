@@ -26,8 +26,11 @@ struct SwapchainSupport {
 class Renderer {
 public:
     void init(SDL_Window* window, uint32_t width, uint32_t height);
-    bool draw();   // returns false if device lost or unrecoverable
+    bool draw();   // returns false only when the device is lost / unrecoverable
     void destroy();
+
+    // Window layer reports a pixel-size change; draw() rebuilds the swapchain.
+    void requestResize();
 
 private:
     // --- init sub-steps ---
@@ -36,7 +39,8 @@ private:
     void createSurface(SDL_Window* window);
     void pickPhysicalDevice();
     void createLogicalDevice();
-    void createSwapchain(uint32_t width, uint32_t height);
+    void createSwapchain(uint32_t width, uint32_t height,
+                         vk::SwapchainKHR oldSwapchain = nullptr);
     void createImageViews();
     void createRenderPass();
     void createGraphicsPipeline();
@@ -44,6 +48,7 @@ private:
     void createCommandPool();
     void createCommandBuffers();
     void createSyncObjects();
+    void createRenderFinishedSemaphores();
 
     // --- helpers ---
     vk::ShaderModule         createShaderModule(const std::vector<uint8_t>& code);
@@ -56,6 +61,7 @@ private:
     vk::Extent2D             chooseSwapExtent(const vk::SurfaceCapabilitiesKHR& caps, uint32_t width, uint32_t height) const;
     void                     recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex);
     void                     cleanupSwapchain();
+    void                     recreateSwapchain();
 
     // --- debug ---
     static VKAPI_ATTR vk::Bool32 VKAPI_CALL debugCallback(
@@ -69,6 +75,7 @@ private:
 
     // ── Vulkan handles ──────────────────────────────────────────────────
 
+    SDL_Window*                window = nullptr;
     vk::Instance               instance;
     vk::DebugUtilsMessengerEXT debugMessenger;
     vk::PhysicalDevice         physicalDevice;

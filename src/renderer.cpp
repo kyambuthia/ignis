@@ -43,6 +43,9 @@ Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT      severity,
 
 void Renderer::init(SDL_Window* window, uint32_t width, uint32_t height)
 {
+    // Remember the window so the swapchain can follow its pixel size.
+    this->window = window;
+
     // 1.  Load Vulkan function pointers (linked against libvulkan.so)
     VULKAN_HPP_DEFAULT_DISPATCHER.init(vkGetInstanceProcAddr);
 
@@ -401,7 +404,8 @@ vk::Extent2D Renderer::chooseSwapExtent(const vk::SurfaceCapabilitiesKHR& caps,
     };
 }
 
-void Renderer::createSwapchain(uint32_t width, uint32_t height)
+void Renderer::createSwapchain(uint32_t width, uint32_t height,
+                               vk::SwapchainKHR oldSwapchain)
 {
     auto support = querySwapchainSupport(physicalDevice);
     auto surfaceFormat = chooseSwapSurfaceFormat(support.formats);
@@ -459,7 +463,9 @@ void Renderer::createSwapchain(uint32_t width, uint32_t height)
     createInfo.compositeAlpha = compositeAlpha;
     createInfo.presentMode    = presentMode;
     createInfo.clipped        = VK_TRUE;
-    createInfo.oldSwapchain   = nullptr;
+    // Hand the retired swapchain to the driver so it can recycle its images
+    // instead of allocating a fresh set. Caller destroys the old handle.
+    createInfo.oldSwapchain   = oldSwapchain;
 
     swapchain          = device.createSwapchainKHR(createInfo);
     swapchainImages    = device.getSwapchainImagesKHR(swapchain);
@@ -751,42 +757,90 @@ void Renderer::createSyncObjects()
             vk::FenceCreateInfo(vk::FenceCreateFlagBits::eSignaled));
     }
 
+    createRenderFinishedSemaphores();
+}
+
+void Renderer::createRenderFinishedSemaphores()
+{
     // Per-swapchain-image semaphore: avoids reusing a semaphore before the
     // presentation engine finishes consuming it from a previous present.
+    // The count is tied to the image count, so these are rebuilt with the
+    // swapchain (see recreateSwapchain()).
     renderFinishedSemaphores.resize(swapchainImages.size());
     for (size_t i = 0; i < swapchainImages.size(); ++i) {
         renderFinishedSemaphores[i] = device.createSemaphore({});
     }
 }
 
+void Renderer::requestResize()
+{
+    framebufferResized = true;
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Draw frame
 // ───────────────────────────────────────────────────────────────────────────
+// draw() owns swapchain maintenance: a resize (or a suboptimal / out-of-date
+// present result) rebuilds the swapchain in place and skips the frame rather
+// than pushing the problem onto the caller. It returns false only when the
+// device is gone — i.e. waitForFences, acquire or present failed with a
+// result that is neither eSuccess, eSuboptimalKHR nor eErrorOutOfDateKHR
+// (typically eErrorDeviceLostKHR / eErrorSurfaceLostKHR), which no amount
+// of recreating local state can fix.
 
 bool Renderer::draw()
 {
+    // A resize was reported by the window layer before we touched the
+    // swapchain — rebuild first so the extent and drawable agree.
+    if (framebufferResized) {
+        recreateSwapchain();
+        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        return true;
+    }
+
     // Wait for the previous frame using this slot
     vk::Result waitResult = device.waitForFences(
         inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
 
+    if (waitResult != vk::Result::eSuccess) {
+        std::cerr << "[Ignis] waitForFences failed: "
+                  << vk::to_string(waitResult) << std::endl;
+        return false;   // device lost — no swapchain work will help
+    }
+
     // Acquire next swapchain image
-    uint32_t imageIndex;
+    uint32_t imageIndex = 0;
     vk::Result acquireResult = device.acquireNextImageKHR(
         swapchain, UINT64_MAX,
         imageAvailableSemaphores[currentFrame], nullptr, &imageIndex);
 
     if (acquireResult == vk::Result::eErrorOutOfDateKHR) {
-        // Window resized — caller should recreate swapchain
-        framebufferResized = true;
+        // Surface changed under us (resize, minimize, restore). The acquire
+        // did not signal the semaphore and never touched a fence, so it is
+        // safe to just rebuild and skip this frame.
+        recreateSwapchain();
+        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
         return true;
     }
-    if (acquireResult != vk::Result::eSuccess && acquireResult != vk::Result::eSuboptimalKHR)
-        throw std::runtime_error("Failed to acquire swapchain image.");
+    if (acquireResult != vk::Result::eSuccess &&
+        acquireResult != vk::Result::eSuboptimalKHR) {
+        std::cerr << "[Ignis] Failed to acquire swapchain image: "
+                  << vk::to_string(acquireResult) << std::endl;
+        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        return false;
+    }
+
+    // Suboptimal means the image is usable but the swapchain no longer
+    // matches the surface: present this frame, then rebuild.
+    const bool recreateAfterPresent =
+        (acquireResult == vk::Result::eSuboptimalKHR);
 
     // Only reset the fence if we're about to submit work
     device.resetFences(inFlightFences[currentFrame]);
 
-    // Record the command buffer for this frame's image
+    // Record the command buffer for this frame's image. Re-recording every
+    // frame is what keeps it valid across a recreation: the recorded
+    // framebuffer / render pass handles are always the current ones.
     commandBuffers[currentFrame].reset();
     recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
 
@@ -804,17 +858,72 @@ bool Renderer::draw()
 
     vk::Result presentResult = presentQueue.presentKHR(&presentInfo);
 
+    // Advance unconditionally: a slot must never stay pinned to an image of
+    // a swapchain that is about to be destroyed.
+    currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+
     if (presentResult == vk::Result::eErrorOutOfDateKHR ||
-        presentResult == vk::Result::eSuboptimalKHR || framebufferResized) {
-        framebufferResized = false;
-        // Signal to caller that swapchain needs recreation
+        presentResult == vk::Result::eSuboptimalKHR || recreateAfterPresent) {
+        // The swapchain is stale but the submission completed; rebuild and
+        // let the next draw() present into the new one.
+        recreateSwapchain();
+        return true;
+    }
+    if (presentResult != vk::Result::eSuccess) {
+        std::cerr << "[Ignis] Failed to present: "
+                  << vk::to_string(presentResult) << std::endl;
         return false;
     }
-    if (presentResult != vk::Result::eSuccess)
-        throw std::runtime_error("Failed to present.");
 
-    currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
     return true;
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Swapchain recreation
+// ───────────────────────────────────────────────────────────────────────────
+
+void Renderer::recreateSwapchain()
+{
+    // A minimized window reports a 0x0 pixel size. There is nothing valid to
+    // build, so leave the old swapchain alone and let draw() skip frames
+    // until the window comes back with a real extent.
+    int pixelWidth  = 0;
+    int pixelHeight = 0;
+    SDL_GetWindowSizeInPixels(window, &pixelWidth, &pixelHeight);
+    if (pixelWidth == 0 || pixelHeight == 0)
+        return;
+
+    // Quiesce the device before tearing down anything it may still read.
+    device.waitIdle();
+
+    // Everything below depends on the swapchain images, so it is destroyed
+    // and rebuilt in dependency order.
+    for (auto fb : framebuffers)            device.destroyFramebuffer(fb);
+    for (auto iv : swapchainImageViews)     device.destroyImageView(iv);
+    device.destroyPipeline(graphicsPipeline);
+    device.destroyPipelineLayout(pipelineLayout);
+    device.destroyRenderPass(renderPass);
+    for (auto sem : renderFinishedSemaphores) device.destroySemaphore(sem);
+
+    framebuffers.clear();
+    swapchainImageViews.clear();
+    renderFinishedSemaphores.clear();
+
+    // Pass the retired swapchain as oldSwapchain so the driver can recycle
+    // its images, then destroy the handle once the new one exists.
+    vk::SwapchainKHR oldSwapchain = swapchain;
+    createSwapchain(static_cast<uint32_t>(pixelWidth),
+                    static_cast<uint32_t>(pixelHeight),
+                    oldSwapchain);
+    device.destroySwapchainKHR(oldSwapchain);
+
+    createImageViews();
+    createRenderPass();
+    createGraphicsPipeline();
+    createFramebuffers();
+    createRenderFinishedSemaphores();
+
+    framebufferResized = false;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
