@@ -4,6 +4,7 @@
 #include <set>
 #include <cstring>
 #include <cstdlib>
+#include <stdexcept>
 #include <iostream>
 #include <algorithm>
 #include <SDL3/SDL_vulkan.h>
@@ -13,6 +14,11 @@
 // The macro expands to the full namespace block with the definition.
 // ---------------------------------------------------------------------------
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
+
+namespace {
+// Highest core API version these headers know about — the ceiling we ask for.
+constexpr uint32_t kIgnisApiVersion = VK_API_VERSION_1_4;
+}
 
 // ---------------------------------------------------------------------------
 // Debug messenger
@@ -74,6 +80,22 @@ void Renderer::init(SDL_Window* window, uint32_t width, uint32_t height)
 
 void Renderer::createInstance()
 {
+    // --- API version ---
+    // Request what the loader reports, capped at what we are built against.
+    // vkEnumerateInstanceVersion only exists on loaders >= 1.1, so probe the raw
+    // entry point first and stay on 1.0 rather than throwing on old loaders.
+    uint32_t apiVersion = VK_API_VERSION_1_0;
+    if (vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion") != nullptr) {
+        uint32_t loaderVersion = vk::enumerateInstanceVersion();
+        if (loaderVersion != 0)
+            apiVersion = std::min(loaderVersion, kIgnisApiVersion);
+    }
+
+    std::cout << "[Ignis] Using Vulkan API "
+              << VK_API_VERSION_MAJOR(apiVersion) << "."
+              << VK_API_VERSION_MINOR(apiVersion) << "."
+              << VK_API_VERSION_PATCH(apiVersion) << std::endl;
+
     // --- Validation layers ---
     const char* validationLayer = "VK_LAYER_KHRONOS_validation";
 
@@ -102,13 +124,26 @@ void Renderer::createInstance()
     std::vector<const char*> extensions(sdlExtensions, sdlExtensions + sdlExtCount);
 
 #ifndef NDEBUG
-    extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    // Only ask for debug utils when the loader actually advertises it, so the
+    // instance is still created on minimal loader builds.
+    for (const auto& ext : vk::enumerateInstanceExtensionProperties()) {
+        if (std::strcmp(ext.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
+            debugUtilsEnabled = true;
+            break;
+        }
+    }
+    if (debugUtilsEnabled) {
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    } else {
+        std::cout << "[Ignis] " VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+                  << " not advertised — debug messenger disabled." << std::endl;
+    }
 #endif
 
     // --- App info ---
     vk::ApplicationInfo appInfo("Ignis", VK_MAKE_VERSION(0, 1, 0),
                                 "Ignis Engine", VK_MAKE_VERSION(0, 1, 0),
-                                 VK_API_VERSION_1_4);
+                                 apiVersion);
 
     vk::InstanceCreateInfo createInfo({}, &appInfo,
                                       enabledLayers.size(), enabledLayers.data(),
@@ -125,6 +160,8 @@ void Renderer::createInstance()
 void Renderer::setupDebugMessenger()
 {
 #ifndef NDEBUG
+    if (!debugUtilsEnabled) return;   // already reported in createInstance()
+
     vk::DebugUtilsMessengerCreateInfoEXT msgInfo(
         {},
         vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning |
@@ -248,17 +285,31 @@ void Renderer::createLogicalDevice()
         queueInfos.push_back(vk::DeviceQueueCreateInfo({}, family, 1, &queuePriority));
     }
 
-    // Device extensions
+    // Device extensions — swapchain support is mandatory for a presenter.
     std::vector<const char*> deviceExtensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
 
-    // Optional: enable anisotropy if supported
-    vk::PhysicalDeviceFeatures features{};
+    auto availableExtensions = physicalDevice.enumerateDeviceExtensionProperties();
+    for (const char* required : deviceExtensions) {
+        bool supported = false;
+        for (const auto& ext : availableExtensions) {
+            if (std::strcmp(ext.extensionName, required) == 0) {
+                supported = true;
+                break;
+            }
+        }
+        if (!supported) {
+            throw std::runtime_error(
+                "GPU '" + std::string(physicalDevice.getProperties().deviceName) +
+                "' does not support required device extension " + required);
+        }
+    }
 
+    // No optional features are required yet.
     vk::DeviceCreateInfo createInfo({},
                                     queueInfos,
                                     {},             // no layers
                                     deviceExtensions,
-                                    &features);
+                                    nullptr);       // no features
 
     device = physicalDevice.createDevice(createInfo);
 
@@ -731,7 +782,9 @@ void Renderer::destroy()
     device.destroy();
 
 #ifndef NDEBUG
-    instance.destroyDebugUtilsMessengerEXT(debugMessenger);
+    if (debugMessenger) {
+        instance.destroyDebugUtilsMessengerEXT(debugMessenger);
+    }
 #endif
 
     instance.destroySurfaceKHR(surface);

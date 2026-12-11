@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <optional>
+#include <cstdint>
 
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphics;
@@ -62,6 +63,9 @@ private:
         vk::DebugUtilsMessageTypeFlagsEXT             type,
         const vk::DebugUtilsMessengerCallbackDataEXT* data,
         void*                                         userData);
+
+    // Set once the instance extension list has been inspected (Debug builds only).
+    bool debugUtilsEnabled = false;
 
     // ── Vulkan handles ──────────────────────────────────────────────────
 
