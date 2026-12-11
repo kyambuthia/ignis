@@ -1,16 +1,13 @@
 # ---------------------------------------------------------------------------
 # Shader compilation rules
-# Finds glslc from the Vulkan SDK and compiles .vert/.frag to .spv at build time.
+# Compiles .vert/.frag sources to SPIR-V with glslc from the Vulkan SDK.
 # ---------------------------------------------------------------------------
 
 find_program(GLSLC glslc
     HINTS "${Vulkan_GLSLC_EXECUTABLE}"
           "$ENV{VULKAN_SDK}/bin"
+    DOC "Path to glslc (shader compiler shipped with the Vulkan SDK)"
     REQUIRED)
-
-if(NOT GLSLC)
-    message(FATAL_ERROR "glslc not found. Is the Vulkan SDK installed?")
-endif()
 
 message(STATUS "Shader compiler: ${GLSLC}")
 
@@ -20,8 +17,12 @@ set(SHADER_BIN_DIR  "${CMAKE_BINARY_DIR}/shaders")
 
 file(MAKE_DIRECTORY "${SHADER_BIN_DIR}")
 
+# Optimise Release builds, keep symbols in Debug builds. -O and -g are
+# understood by glslc for every supported target environment.
+set(SHADER_COMPILE_FLAGS "$<IF:$<CONFIG:Debug>,-g,-O>")
+
 # --- Helper: compile one shader ---
-function(add_shader TARGET_NAME SRC_FILE)
+function(add_shader SRC_FILE)
     get_filename_component(SHADER_NAME "${SRC_FILE}" NAME_WE)
     get_filename_component(SHADER_EXT  "${SRC_FILE}" LAST_EXT)
 
@@ -29,18 +30,24 @@ function(add_shader TARGET_NAME SRC_FILE)
 
     add_custom_command(
         OUTPUT  "${SPV_FILE}"
-        COMMAND "${GLSLC}" "${SHADER_SRC_DIR}/${SRC_FILE}" -o "${SPV_FILE}"
-        DEPENDS "${SHADER_SRC_DIR}/${SRC_FILE}"
+        COMMAND "${GLSLC}" ${SHADER_COMPILE_FLAGS}
+                "${SHADER_SRC_DIR}/${SRC_FILE}" -o "${SPV_FILE}"
+        DEPENDS "${SHADER_SRC_DIR}/${SRC_FILE}" "${GLSLC}"
         COMMENT "Compiling shader: ${SRC_FILE} -> ${SHADER_NAME}${SHADER_EXT}.spv"
+        VERBATIM
     )
 
-    # Register output so the custom target knows about it
-    set(SHADER_OUTPUTS "${SHADER_OUTPUTS};${SPV_FILE}" PARENT_SCOPE)
+    # Accumulate outputs for the aggregate target in the including scope.
+    set(_shader_outputs ${SHADER_OUTPUTS})
+    list(APPEND _shader_outputs "${SPV_FILE}")
+    set(SHADER_OUTPUTS "${_shader_outputs}" PARENT_SCOPE)
 endfunction()
 
 # --- Compile shaders ---
-add_shader(vert "triangle.vert")
-add_shader(frag "triangle.frag")
+add_shader(triangle.vert)
+add_shader(triangle.frag)
 
-# --- Aggregate target ---
-add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})
+# --- Aggregate target (defined once, even if this file is included twice) ---
+if(NOT TARGET shaders)
+    add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})
+endif()

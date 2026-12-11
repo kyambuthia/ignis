@@ -5,6 +5,29 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Emit compile_commands.json for clangd / IDE tooling
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# ---------------------------------------------------------------------------
+# Git submodules
+# ---------------------------------------------------------------------------
+set(IGNIS_SDL_SUBMODULE_MARKER
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/SDL/CMakeLists.txt")
+set(IGNIS_VMA_SUBMODULE_MARKER
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/VulkanMemoryAllocator/CMakeLists.txt")
+set(IGNIS_VMA_HEADER_MARKER
+    "${CMAKE_CURRENT_SOURCE_DIR}/deps/VulkanMemoryAllocator/include/vk_mem_alloc.h")
+
+if(NOT EXISTS "${IGNIS_SDL_SUBMODULE_MARKER}"
+   OR NOT EXISTS "${IGNIS_VMA_SUBMODULE_MARKER}"
+   OR NOT EXISTS "${IGNIS_VMA_HEADER_MARKER}")
+    message(FATAL_ERROR
+        "Required git submodules under deps/ are missing or empty "
+        "(deps/SDL, deps/VulkanMemoryAllocator).\n"
+        "Fetch them with:\n"
+        "    git submodule update --init --recursive")
+endif()
+
 # ---------------------------------------------------------------------------
 # Vulkan SDK (system dependency only — headers, loader, glslc)
 # ---------------------------------------------------------------------------

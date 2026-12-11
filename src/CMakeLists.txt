@@ -16,5 +16,10 @@ target_compile_definitions(ignis PRIVATE
     SHADER_DIR="${CMAKE_BINARY_DIR}/shaders/"
 )
 
-# Required for shaders target — ensures shaders compile before the executable links
-add_dependencies(ignis shaders)
+# Build the shaders aggregate target (defined in cmake/shaders.cmake) before
+# ignis compiles, so the .spv files exist when the executable links and runs.
+if(TARGET shaders)
+    add_dependencies(ignis shaders)
+else()
+    message(FATAL_ERROR "shaders target is missing; include(cmake/shaders.cmake) before add_subdirectory(src)")
+endif()
