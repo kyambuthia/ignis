@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build glslc libvulkan-dev vulkan-validationlayers \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libxtst-dev libxkbcommon-x11-dev \
+            libxfixes-dev libwayland-dev libxkbcommon-dev wayland-protocols \
+            libasound2-dev libpulse-dev libudev-dev
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: |
+          if ctest --test-dir build -N | grep -q "Test #"; then
+            ctest --test-dir build --output-on-failure
+          else
+            echo "No tests registered"
+          fi
