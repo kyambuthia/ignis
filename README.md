@@ -17,7 +17,7 @@ System requirements: a C++20 compiler, CMake 3.21+, Vulkan loader and headers, a
 sudo apt install -y build-essential cmake ninja-build git \
   libvulkan-dev glslc vulkan-validationlayers vulkan-tools \
   libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev \
-  libxtst-dev libxkbcommon-x11-dev \
+  libxtst-dev libxkbcommon-x11-dev libxss-dev \
   libwayland-dev libxkbcommon-dev wayland-protocols \
   libasound2-dev libpulse-dev libudev-dev
 ```
