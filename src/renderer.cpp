@@ -199,12 +199,16 @@ QueueFamilyIndices Renderer::findQueueFamilies(vk::PhysicalDevice dev) const
     auto families = dev.getQueueFamilyProperties();
 
     for (uint32_t i = 0; i < families.size(); ++i) {
-        // Graphics queue
-        if (families[i].queueFlags & vk::QueueFlagBits::eGraphics)
+        // First match wins: a later family must not overwrite an index we
+        // already recorded, otherwise graphics/present could be split across
+        // two families even when one family supports both.
+        if (!indices.graphics.has_value() &&
+            (families[i].queueFlags & vk::QueueFlagBits::eGraphics))
             indices.graphics = i;
 
-        // Present queue
-        if (dev.getSurfaceSupportKHR(i, surface))
+        // Present support is surface-specific and independent of queue flags.
+        if (!indices.present.has_value() &&
+            dev.getSurfaceSupportKHR(i, surface))
             indices.present = i;
 
         if (indices.isComplete()) break;
@@ -326,12 +330,42 @@ void Renderer::createLogicalDevice()
 vk::SurfaceFormatKHR Renderer::chooseSwapSurfaceFormat(
     const std::vector<vk::SurfaceFormatKHR>& available) const
 {
+    // Callers (querySwapchainSupport / isDeviceSuitable) already reject empty
+    // format lists, but never index an empty container if they ever don't.
+    if (available.empty())
+        throw std::runtime_error("chooseSwapSurfaceFormat: no surface formats available.");
+
+    // 1. Exact preferred pair: 8-bit BGRA sRGB into an sRGB nonlinear surface.
     for (auto& fmt : available) {
         if (fmt.format == vk::Format::eB8G8R8A8Srgb &&
             fmt.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear)
             return fmt;
     }
-    return available[0];
+
+    // 2. Any other sRGB format, still with an sRGB nonlinear colour space.
+    for (auto& fmt : available) {
+        if (fmt.colorSpace != vk::ColorSpaceKHR::eSrgbNonlinear) continue;
+        switch (fmt.format) {
+            case vk::Format::eR8G8B8A8Srgb:
+            case vk::Format::eB8G8R8A8Srgb:
+            case vk::Format::eA8B8G8R8SrgbPack32:
+            case vk::Format::eR8G8B8Srgb:
+            case vk::Format::eB8G8R8Srgb:
+                return fmt;
+            default:
+                break;
+        }
+    }
+
+    // 3. Any format that at least presents through an sRGB nonlinear space,
+    //    even if the format itself is linear.
+    for (auto& fmt : available) {
+        if (fmt.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear)
+            return fmt;
+    }
+
+    // 4. Nothing preferred is offered — take what the surface reports first.
+    return available.front();
 }
 
 vk::PresentModeKHR Renderer::chooseSwapPresentMode(
@@ -347,12 +381,23 @@ vk::PresentModeKHR Renderer::chooseSwapPresentMode(
 vk::Extent2D Renderer::chooseSwapExtent(const vk::SurfaceCapabilitiesKHR& caps,
                                          uint32_t width, uint32_t height) const
 {
+    // The surface dictates the size (typically when it is exactly window-sized).
     if (caps.currentExtent.width != UINT32_MAX)
         return caps.currentExtent;
 
+    // The surface lets us choose. Vulkan guarantees minImageExtent >= 1x1 but
+    // be defensive so the result can never be 0x0. The caller's width/height
+    // may be stale (e.g. 800x600) or 0 for a minimised window; clamping to
+    // [min, max] turns the 0 case into minImageExtent instead of an illegal
+    // 0x0 swapchain.
+    const uint32_t minW = std::max(caps.minImageExtent.width,  1u);
+    const uint32_t minH = std::max(caps.minImageExtent.height, 1u);
+    const uint32_t maxW = std::max(caps.maxImageExtent.width,  minW);
+    const uint32_t maxH = std::max(caps.maxImageExtent.height, minH);
+
     return vk::Extent2D{
-        std::clamp(width,  caps.minImageExtent.width,  caps.maxImageExtent.width),
-        std::clamp(height, caps.minImageExtent.height, caps.maxImageExtent.height),
+        std::clamp(width,  minW, maxW),
+        std::clamp(height, minH, maxH),
     };
 }
 
@@ -363,9 +408,31 @@ void Renderer::createSwapchain(uint32_t width, uint32_t height)
     auto presentMode   = chooseSwapPresentMode(support.presentModes);
     auto extent        = chooseSwapExtent(support.capabilities, width, height);
 
+    // Ask for one more image than the minimum so the driver is not forced to
+    // wait on the presentation engine, but stay inside the legal range.
     uint32_t imageCount = support.capabilities.minImageCount + 1;
     if (support.capabilities.maxImageCount > 0 && imageCount > support.capabilities.maxImageCount)
         imageCount = support.capabilities.maxImageCount;
+    if (imageCount < support.capabilities.minImageCount)
+        imageCount = support.capabilities.minImageCount;
+
+    // Composite alpha: only bits reported in supportedCompositeAlpha are legal.
+    // Prefer a fully opaque swapchain, then anything else the surface allows.
+    static constexpr vk::CompositeAlphaFlagBitsKHR kCompositeAlphaOrder[] = {
+        vk::CompositeAlphaFlagBitsKHR::eOpaque,
+        vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
+        vk::CompositeAlphaFlagBitsKHR::ePostMultiplied,
+        vk::CompositeAlphaFlagBitsKHR::eInherit,
+    };
+    const VkCompositeAlphaFlagsKHR supportedAlpha =
+        static_cast<VkCompositeAlphaFlagsKHR>(support.capabilities.supportedCompositeAlpha);
+    vk::CompositeAlphaFlagBitsKHR compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+    for (auto candidate : kCompositeAlphaOrder) {
+        if (supportedAlpha & static_cast<VkCompositeAlphaFlagsKHR>(candidate)) {
+            compositeAlpha = candidate;
+            break;
+        }
+    }
 
     auto indices = findQueueFamilies(physicalDevice);
     uint32_t families[] = { indices.graphics.value(), indices.present.value() };
@@ -389,7 +456,7 @@ void Renderer::createSwapchain(uint32_t width, uint32_t height)
     }
 
     createInfo.preTransform   = support.capabilities.currentTransform;
-    createInfo.compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+    createInfo.compositeAlpha = compositeAlpha;
     createInfo.presentMode    = presentMode;
     createInfo.clipped        = VK_TRUE;
     createInfo.oldSwapchain   = nullptr;
