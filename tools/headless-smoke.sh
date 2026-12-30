@@ -345,9 +345,8 @@ def main(argv):
         if r > 8 or g > 8 or b > 8:
             non_black = True
 
-        # Orange-red fill: bright red, ordered channels R > G > B, and a
-        # clear red-minus-blue separation (tolerates sRGB-encoded output).
-        if r > 120 and r > g > b and r - b > 60:
+        # Water scene fill: blue/turquoise dominance (B > R with clear separation).
+        if b >= 80 and b > r and b - r >= 30:
             hot += 1
             hot_r += r
             hot_g += g
@@ -426,7 +425,7 @@ while (( SECONDS < deadline )); do
 done
 
 if (( pass == 0 )); then
-    echo "FAIL: ignis did not draw the orange triangle within ${STARTUP_TIMEOUT}s" >&2
+    echo "FAIL: ignis did not draw the water scene within ${STARTUP_TIMEOUT}s" >&2
     if [[ -n "$last_analysis" && -f "$last_analysis" ]]; then
         echo "--- last frame analysis ---" >&2
         cat "$last_analysis" >&2
@@ -462,7 +461,7 @@ if ! capture "$second_frame"; then
     exit 1
 fi
 if ! python3 "$WORK/analyze-ppm.py" "$second_frame" "$MIN_HOT" >"$second_analysis" 2>&1; then
-    echo "FAIL: the triangle disappeared in the second frame" >&2
+    echo "FAIL: the water scene disappeared in the second frame" >&2
     echo "--- second frame analysis ---" >&2
     cat "$second_analysis" >&2
     exit 1
@@ -483,4 +482,4 @@ dominant=$(sed -n 's/^dominant=//p' "$first_analysis")
 echo "smoke: frame1 hot=$hot1 bbox=$bbox1 mean=$color1"
 echo "smoke: frame2 hot=$hot2 (dominant: $dominant)"
 
-echo "PASS: ignis drew the triangle -- hot=$hot1/$hot2 px bbox=$bbox1 color=$color1, 2 frames on $DISPLAY via $(basename "$LVP_ICD"), ${SECONDS}s"
+echo "PASS: ignis drew the water scene -- hot=$hot1/$hot2 px bbox=$bbox1 color=$color1, 2 frames on $DISPLAY via $(basename "$LVP_ICD"), ${SECONDS}s"
