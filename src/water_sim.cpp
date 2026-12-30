@@ -90,6 +90,7 @@ void WaterSim::loadPreset(int presetIndex)
             c.depth = std::max(0.0f, kSeaLevel - c.terrain);
         }
         boatState = {0.16f, 0.45f, 0.0f, 0.0f, 0.0f, 0.0f};
+        bargeState = {0.76f, 0.24f, 0.76f, 0.24f, -0.35f, kSeaLevel, 0.0f, 0.0f};
     } else if (currentPreset == 1) {
         // Dam & Valley: elevated reservoir on left held back by a sand dam
         for (uint32_t y = 0; y < GRID_H; ++y) {
@@ -118,6 +119,7 @@ void WaterSim::loadPreset(int presetIndex)
             }
         }
         boatState = {0.22f, 0.50f, 0.0f, 0.0f, 0.0f, 0.0f};
+        bargeState = {0.72f, 0.28f, 0.72f, 0.28f, -0.20f, 0.25f, 0.0f, 0.0f};
     } else {
         // Open Ocean with a small central atoll
         addGaussianIsland(0.52f, 0.50f, 0.08f, 0.10f, 0.68f);
@@ -125,6 +127,7 @@ void WaterSim::loadPreset(int presetIndex)
             c.depth = std::max(0.0f, kSeaLevel - c.terrain);
         }
         boatState = {0.20f, 0.50f, 0.0f, 0.0f, 0.0f, 0.0f};
+        bargeState = {0.76f, 0.26f, 0.76f, 0.26f, -0.30f, kSeaLevel, 0.0f, 0.0f};
     }
 
     spawnBuoy();
@@ -311,6 +314,40 @@ void WaterSim::updateBoat(float dt, const PlayerInput& input)
                     }
                 }
             }
+        }
+    }
+
+    // Update anchored billboard barge buoyancy (4-point wave sampling)
+    {
+        float bfx = std::cos(bargeState.angle);
+        float bfy = std::sin(bargeState.angle);
+        float brx = -bfy;
+        float bry =  bfx;
+        float bhF = sampleSurface(bargeState.x + bfx * 0.032f, bargeState.y + bfy * 0.032f);
+        float bhB = sampleSurface(bargeState.x - bfx * 0.032f, bargeState.y - bfy * 0.032f);
+        float bhR = sampleSurface(bargeState.x + brx * 0.018f, bargeState.y + bry * 0.018f);
+        float bhL = sampleSurface(bargeState.x - brx * 0.018f, bargeState.y - bry * 0.018f);
+
+        float bBlend = 1.0f - std::exp(-6.0f * dt);
+        bargeState.heave += (0.25f * (bhF + bhB + bhR + bhL) - bargeState.heave) * bBlend;
+        bargeState.pitch += (std::clamp((bhF - bhB) * 6.0f, -0.25f, 0.25f) - bargeState.pitch) * bBlend;
+        bargeState.roll  += (std::clamp((bhL - bhR) * 6.0f, -0.25f, 0.25f) - bargeState.roll)  * bBlend;
+
+        // Boat vs barge soft bumper collision
+        float aspect = static_cast<float>(GRID_W) / GRID_H;
+        float dx = (boatState.x - bargeState.x) * aspect;
+        float dy = (boatState.y - bargeState.y);
+        float dist = std::hypot(dx, dy);
+        constexpr float kMinDist = 0.068f;
+        if (dist < kMinDist && dist > 1e-5f) {
+            float nx = dx / dist;
+            float ny = dy / dist;
+            float push = (kMinDist - dist);
+            boatState.x += (nx / aspect) * push;
+            boatState.y += ny * push;
+            boatState.vx += nx * 0.12f;
+            boatState.vy += ny * 0.12f;
+            applySplash(boatState.x, boatState.y, 0.025f, -0.04f);
         }
     }
 

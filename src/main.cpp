@@ -244,6 +244,15 @@ int main()
         buoyModel = Mat4::mul(buoyModel, Mat4::rotateX(0.08f * std::cos(simTime * 1.9f)));
         buoyModel = Mat4::mul(buoyModel, Mat4::scale(0.036f));
 
+        // Billboard barge 3D transform
+        const BargeState& bg = sim.barge();
+        Vec3 bargeWorld = uvToWorld(bg.x, bg.y, bg.heave);
+        Mat4 bargeModel = Mat4::translate(bargeWorld + Vec3{0.0f, 0.006f, 0.0f});
+        bargeModel = Mat4::mul(bargeModel, Mat4::rotateY(-bg.angle));
+        bargeModel = Mat4::mul(bargeModel, Mat4::rotateZ(bg.pitch));
+        bargeModel = Mat4::mul(bargeModel, Mat4::rotateX(bg.roll));
+        bargeModel = Mat4::mul(bargeModel, Mat4::scale(0.055f));
+
         WaterPushConstants waterPush{};
         waterPush.viewProj      = viewProj;
         waterPush.cursorInfo[0] = cursorInside ? cursorU : -1.0f;
@@ -266,7 +275,7 @@ int main()
             SDL_SetWindowTitle(window, title);
         }
 
-        if (!renderer.draw(sim, waterPush, boatModel, buoyModel)) {
+        if (!renderer.draw(sim, waterPush, boatModel, buoyModel, bargeModel)) {
             std::cerr << "[Ignis] Renderer stopped: unrecoverable draw failure." << std::endl;
             running = false;
         }

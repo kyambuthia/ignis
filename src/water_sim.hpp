@@ -3,6 +3,17 @@
 #include <cstdint>
 #include <vector>
 
+struct BargeState {
+    float x = 0.76f;
+    float y = 0.24f;
+    float anchorX = 0.76f;
+    float anchorY = 0.24f;
+    float angle = -0.25f;
+    float heave = 0.44f;
+    float pitch = 0.0f;
+    float roll  = 0.0f;
+};
+
 struct BoatState {
     float x = 0.25f;      // normalized [0, 1]
     float y = 0.50f;      // normalized [0, 1]
@@ -56,6 +67,7 @@ public:
     void packRGBA16F(uint16_t* dst) const;
 
     const BoatState& boat() const { return boatState; }
+    const BargeState& barge() const { return bargeState; }
     float sampleSurface(float u, float v) const;
     float buoyX() const { return buoyPosX; }
     float buoyY() const { return buoyPosY; }
@@ -77,6 +89,7 @@ private:
 
     std::vector<Cell> grid;
     BoatState boatState;
+    BargeState bargeState;
     float buoyPosX = 0.72f;
     float buoyPosY = 0.50f;
     int   playerScore = 0;

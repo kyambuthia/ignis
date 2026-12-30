@@ -656,6 +656,7 @@ void Renderer::createMeshResources()
 {
     boatMesh = uploadMesh(buildBoatMesh());
     buoyMesh = uploadMesh(buildBuoyMesh());
+    bargeMesh = uploadMesh(buildBargeMesh());
 }
 
 std::vector<uint8_t> Renderer::readShaderFile(const std::string& filename)
@@ -859,7 +860,8 @@ void Renderer::createCommandBuffers()
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
                                      const WaterPushConstants& waterPush,
                                      const Mat4& boatModel,
-                                     const Mat4& buoyModel)
+                                     const Mat4& buoyModel,
+                                     const Mat4& bargeModel)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -965,6 +967,7 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
 
     drawGpuMesh(boatMesh, boatModel);
     drawGpuMesh(buoyMesh, buoyModel);
+    drawGpuMesh(bargeMesh, bargeModel);
 
     cmd.endRenderPass();
     cmd.end();
@@ -1000,7 +1003,8 @@ void Renderer::requestResize()
 bool Renderer::draw(const WaterSim& sim,
                     const WaterPushConstants& waterPush,
                     const Mat4& boatModel,
-                    const Mat4& buoyModel)
+                    const Mat4& buoyModel,
+                                     const Mat4& bargeModel)
 {
     if (framebufferResized) {
         recreateSwapchain();
@@ -1039,7 +1043,7 @@ bool Renderer::draw(const WaterSim& sim,
     sim.packRGBA16F(static_cast<uint16_t*>(fieldFrames[currentFrame].mapped));
 
     commandBuffers[currentFrame].reset();
-    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel);
+    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel, bargeModel);
 
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     vk::SubmitInfo submitInfo(
@@ -1139,6 +1143,7 @@ void Renderer::destroy()
 
     destroyMesh(boatMesh);
     destroyMesh(buoyMesh);
+    destroyMesh(bargeMesh);
 
     for (auto& f : fieldFrames) {
         if (f.imageView)     device.destroyImageView(f.imageView);

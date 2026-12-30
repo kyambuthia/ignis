@@ -188,3 +188,46 @@ MeshData buildBuoyMesh()
     addBox(m, {0.0f, 0.98f, 0.0f}, {0.20f, 0.16f, 0.20f}, beaconWhite);
     return m;
 }
+
+MeshData buildBargeMesh()
+{
+    MeshData m;
+    const Vec3 pontoonDark {0.22f, 0.26f, 0.32f};
+    const Vec3 deckSteel   {0.48f, 0.52f, 0.56f};
+    const Vec3 hazardOrange{0.96f, 0.48f, 0.10f};
+    const Vec3 frameDark   {0.14f, 0.16f, 0.20f};
+    const Vec3 boardWhite  {0.96f, 0.97f, 0.98f};
+    const Vec3 accentBlue  {0.10f, 0.46f, 0.86f};
+    const Vec3 accentGold  {1.00f, 0.80f, 0.18f};
+    const Vec3 lampGlow    {1.00f, 0.96f, 0.78f};
+
+    // Twin pontoons + main barge deck
+    addBox(m, {0.0f, -0.06f, -0.52f}, {1.35f, 0.14f, 0.22f}, pontoonDark);
+    addBox(m, {0.0f, -0.06f,  0.52f}, {1.35f, 0.14f, 0.22f}, pontoonDark);
+    addBox(m, {0.0f,  0.10f,  0.00f}, {1.40f, 0.06f, 0.76f}, deckSteel);
+
+    // Corner safety bumpers
+    addBox(m, {-1.34f, 0.16f, -0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
+    addBox(m, { 1.34f, 0.16f, -0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
+    addBox(m, {-1.34f, 0.16f,  0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
+    addBox(m, { 1.34f, 0.16f,  0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
+
+    // Twin steel support pylons
+    addBox(m, {-0.68f, 0.72f, 0.0f}, {0.07f, 0.60f, 0.07f}, frameDark);
+    addBox(m, { 0.68f, 0.72f, 0.0f}, {0.07f, 0.60f, 0.07f}, frameDark);
+
+    // Billboard frame + double-sided ad panel
+    addBox(m, {0.0f, 1.05f, 0.0f}, {1.28f, 0.56f, 0.06f}, frameDark);
+    addBox(m, {0.0f, 1.05f, 0.0f}, {1.18f, 0.46f, 0.075f}, boardWhite);
+
+    // Crisp geometric brand banner bars on both faces (+Z and -Z)
+    addBox(m, {-0.38f, 1.05f, 0.0f}, {0.26f, 0.30f, 0.085f}, accentBlue);
+    addBox(m, { 0.30f, 1.15f, 0.0f}, {0.34f, 0.09f, 0.085f}, hazardOrange);
+    addBox(m, { 0.24f, 0.96f, 0.0f}, {0.28f, 0.06f, 0.085f}, accentGold);
+
+    // Top floodlight bar
+    addBox(m, {-0.65f, 1.66f, 0.0f}, {0.16f, 0.04f, 0.12f}, lampGlow);
+    addBox(m, { 0.65f, 1.66f, 0.0f}, {0.16f, 0.04f, 0.12f}, lampGlow);
+
+    return m;
+}

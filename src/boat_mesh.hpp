@@ -19,3 +19,6 @@ MeshData buildBoatMesh();
 
 // Procedural 3D floating navigation buoy
 MeshData buildBuoyMesh();
+
+// Procedural 3D floating billboard barge (in-world ad placement)
+MeshData buildBargeMesh();

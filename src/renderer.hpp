@@ -46,7 +46,8 @@ public:
     bool draw(const WaterSim& sim,
               const WaterPushConstants& waterPush,
               const Mat4& boatModel,
-              const Mat4& buoyModel);
+              const Mat4& buoyModel,
+              const Mat4& bargeModel);
     void destroy();
 
     void requestResize();
@@ -107,7 +108,8 @@ private:
     void                     recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
                                                  const WaterPushConstants& waterPush,
                                                  const Mat4& boatModel,
-                                                 const Mat4& buoyModel);
+                                                 const Mat4& buoyModel,
+              const Mat4& bargeModel);
     void                     cleanupSwapchain();
     void                     recreateSwapchain();
 
@@ -151,6 +153,7 @@ private:
     // meshes
     GpuMesh                        boatMesh;
     GpuMesh                        buoyMesh;
+    GpuMesh                        bargeMesh;
 
     // pipelines
     vk::RenderPass                 renderPass;
