@@ -48,6 +48,10 @@ add_shader(triangle.vert)
 add_shader(triangle.frag)
 add_shader(water.vert)
 add_shader(water.frag)
+add_shader(mesh.frag)
+add_shader(mesh.vert)
+add_shader(water3d.frag)
+add_shader(water3d.vert)
 
 # --- Aggregate target (defined once, even if this file is included twice) ---
 if(NOT TARGET shaders)

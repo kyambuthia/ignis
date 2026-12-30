@@ -14,18 +14,13 @@
 #include <algorithm>
 #include <SDL3/SDL_vulkan.h>
 
-// ---------------------------------------------------------------------------
-// Vulkan-Hpp dynamic dispatch — provide the storage definition in this TU.
-// ---------------------------------------------------------------------------
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 namespace {
 constexpr uint32_t kIgnisApiVersion = VK_API_VERSION_1_4;
+constexpr vk::Format kDepthFormat = vk::Format::eD32Sfloat;
 }
 
-// ---------------------------------------------------------------------------
-// Debug messenger
-// ---------------------------------------------------------------------------
 VKAPI_ATTR vk::Bool32 VKAPI_CALL
 Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT      severity,
                         vk::DebugUtilsMessageTypeFlagsEXT             /* type */,
@@ -39,10 +34,6 @@ Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT      severity,
     std::cerr << "[Vulkan " << label << "] " << data->pMessage << std::endl;
     return VK_FALSE;
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// Init
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::init(SDL_Window* win, uint32_t width, uint32_t height)
 {
@@ -62,20 +53,18 @@ void Renderer::init(SDL_Window* win, uint32_t width, uint32_t height)
     createAllocator();
     createSwapchain(width, height);
     createImageViews();
+    createDepthResources();
     createRenderPass();
     createDescriptorSetLayout();
     createFieldResources();
     createDescriptorPoolAndSets();
-    createGraphicsPipeline();
+    createMeshResources();
+    createGraphicsPipelines();
     createFramebuffers();
     createCommandPool();
     createCommandBuffers();
     createSyncObjects();
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 1. Instance
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createInstance()
 {
@@ -128,14 +117,11 @@ void Renderer::createInstance()
     }
     if (debugUtilsEnabled) {
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-    } else {
-        std::cout << "[Ignis] " << VK_EXT_DEBUG_UTILS_EXTENSION_NAME
-                  << " not available; debug messenger disabled." << std::endl;
     }
 #endif
 
-    vk::ApplicationInfo appInfo("Ignis", VK_MAKE_VERSION(0, 2, 0),
-                                "Ignis Engine", VK_MAKE_VERSION(0, 2, 0),
+    vk::ApplicationInfo appInfo("Ignis", VK_MAKE_VERSION(0, 3, 0),
+                                "Ignis Engine", VK_MAKE_VERSION(0, 3, 0),
                                 apiVersion);
 
     vk::InstanceCreateInfo createInfo({}, &appInfo,
@@ -145,10 +131,6 @@ void Renderer::createInstance()
     instance = vk::createInstance(createInfo);
     std::cout << "[Ignis] Vulkan instance created." << std::endl;
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 2. Debug messenger
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::setupDebugMessenger()
 {
@@ -169,10 +151,6 @@ void Renderer::setupDebugMessenger()
 #endif
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 3. Surface
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::createSurface(SDL_Window* win)
 {
     VkSurfaceKHR rawSurface;
@@ -181,10 +159,6 @@ void Renderer::createSurface(SDL_Window* win)
     }
     surface = vk::SurfaceKHR(rawSurface);
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 4. Physical device
-// ───────────────────────────────────────────────────────────────────────────
 
 QueueFamilyIndices Renderer::findQueueFamilies(vk::PhysicalDevice dev) const
 {
@@ -253,10 +227,6 @@ void Renderer::pickPhysicalDevice()
     throw std::runtime_error("No suitable GPU found.");
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 5. Logical device & VMA allocator
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::createLogicalDevice()
 {
     auto indices = findQueueFamilies(physicalDevice);
@@ -282,7 +252,7 @@ void Renderer::createLogicalDevice()
         }
         if (!supported) {
             throw std::runtime_error(
-                "GPU " + std::string(physicalDevice.getProperties().deviceName) +
+                std::string("GPU ") + physicalDevice.getProperties().deviceName.data() +
                 " does not support required device extension " + required);
         }
     }
@@ -313,10 +283,6 @@ void Renderer::createAllocator()
         throw std::runtime_error("Failed to create VMA allocator.");
     }
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 6. Swapchain
-// ───────────────────────────────────────────────────────────────────────────
 
 vk::SurfaceFormatKHR Renderer::chooseSwapSurfaceFormat(
     const std::vector<vk::SurfaceFormatKHR>& available) const
@@ -437,10 +403,6 @@ void Renderer::createSwapchain(uint32_t width, uint32_t height,
               << swapchainExtent.width << "x" << swapchainExtent.height << std::endl;
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 7. Image views & Render pass
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::createImageViews()
 {
     swapchainImageViews.resize(swapchainImages.size());
@@ -458,6 +420,39 @@ void Renderer::createImageViews()
     }
 }
 
+void Renderer::createDepthResources()
+{
+    VkImageCreateInfo imgInfo{};
+    imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imgInfo.imageType     = VK_IMAGE_TYPE_2D;
+    imgInfo.format        = static_cast<VkFormat>(kDepthFormat);
+    imgInfo.extent        = { swapchainExtent.width, swapchainExtent.height, 1 };
+    imgInfo.mipLevels     = 1;
+    imgInfo.arrayLayers   = 1;
+    imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+    imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    imgInfo.usage         = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+    VkImage rawImg = VK_NULL_HANDLE;
+    if (vmaCreateImage(allocator, &imgInfo, &allocInfo, &rawImg, &depthAlloc, nullptr) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create depth image.");
+    }
+    depthImage = vk::Image(rawImg);
+
+    vk::ImageViewCreateInfo viewInfo(
+        {},
+        depthImage,
+        vk::ImageViewType::e2D,
+        kDepthFormat,
+        {},
+        vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1));
+    depthImageView = device.createImageView(viewInfo);
+}
+
 void Renderer::createRenderPass()
 {
     vk::AttachmentDescription colorAttachment(
@@ -471,28 +466,39 @@ void Renderer::createRenderPass()
         vk::ImageLayout::eUndefined,
         vk::ImageLayout::ePresentSrcKHR);
 
+    vk::AttachmentDescription depthAttachment(
+        {},
+        kDepthFormat,
+        vk::SampleCountFlagBits::e1,
+        vk::AttachmentLoadOp::eClear,
+        vk::AttachmentStoreOp::eDontCare,
+        vk::AttachmentLoadOp::eDontCare,
+        vk::AttachmentStoreOp::eDontCare,
+        vk::ImageLayout::eUndefined,
+        vk::ImageLayout::eDepthStencilAttachmentOptimal);
+
     vk::AttachmentReference colorRef(0, vk::ImageLayout::eColorAttachmentOptimal);
+    vk::AttachmentReference depthRef(1, vk::ImageLayout::eDepthStencilAttachmentOptimal);
 
     vk::SubpassDescription subpass(
         {},
         vk::PipelineBindPoint::eGraphics,
         {},
-        colorRef);
+        colorRef,
+        {},
+        &depthRef);
 
     vk::SubpassDependency dependency(
         VK_SUBPASS_EXTERNAL, 0,
-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests,
+        vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests,
         {},
-        vk::AccessFlagBits::eColorAttachmentWrite);
+        vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite);
 
-    vk::RenderPassCreateInfo rpInfo({}, colorAttachment, subpass, dependency);
+    vk::AttachmentDescription attachments[] = { colorAttachment, depthAttachment };
+    vk::RenderPassCreateInfo rpInfo({}, attachments, subpass, dependency);
     renderPass = device.createRenderPass(rpInfo);
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 8. Descriptors & Water Field Texture Resources
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createDescriptorSetLayout()
 {
@@ -500,7 +506,7 @@ void Renderer::createDescriptorSetLayout()
         0,
         vk::DescriptorType::eCombinedImageSampler,
         1,
-        vk::ShaderStageFlagBits::eFragment);
+        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
 
     descriptorSetLayout = device.createDescriptorSetLayout(
         vk::DescriptorSetLayoutCreateInfo({}, samplerBinding));
@@ -513,7 +519,6 @@ void Renderer::createFieldResources()
         static_cast<vk::DeviceSize>(WaterSim::GRID_W) * WaterSim::GRID_H * 4 * sizeof(uint16_t);
 
     for (auto& f : fieldFrames) {
-        // Staging buffer (host visible, persistently mapped)
         VkBufferCreateInfo bufInfo{};
         bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufInfo.size  = bufferSize;
@@ -531,7 +536,6 @@ void Renderer::createFieldResources()
         f.stagingBuffer = vk::Buffer(rawBuf);
         f.mapped        = mappedInfo.pMappedData;
 
-        // Device-local R16G16B16A16_SFLOAT texture
         VkImageCreateInfo imgInfo{};
         imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imgInfo.imageType     = VK_IMAGE_TYPE_2D;
@@ -603,9 +607,56 @@ void Renderer::createDescriptorPoolAndSets()
     }
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 9. Graphics pipeline
-// ───────────────────────────────────────────────────────────────────────────
+Renderer::GpuMesh Renderer::uploadMesh(const MeshData& data)
+{
+    GpuMesh gpu;
+    gpu.indexCount = static_cast<uint32_t>(data.indices.size());
+
+    auto makeBuf = [&](VkDeviceSize sz, VkBufferUsageFlags usage, const void* src,
+                       vk::Buffer& outBuf, VmaAllocation& outAlloc) {
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size  = sz;
+        info.usage = usage;
+
+        VmaAllocationCreateInfo aInfo{};
+        aInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+        aInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        VkBuffer raw = VK_NULL_HANDLE;
+        VmaAllocationInfo mapped{};
+        if (vmaCreateBuffer(allocator, &info, &aInfo, &raw, &outAlloc, &mapped) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to create mesh buffer.");
+        }
+        std::memcpy(mapped.pMappedData, src, static_cast<size_t>(sz));
+        outBuf = vk::Buffer(raw);
+    };
+
+    makeBuf(data.vertices.size() * sizeof(MeshVertex),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            data.vertices.data(),
+            gpu.vertexBuffer, gpu.vertexAlloc);
+
+    makeBuf(data.indices.size() * sizeof(uint32_t),
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            data.indices.data(),
+            gpu.indexBuffer, gpu.indexAlloc);
+
+    return gpu;
+}
+
+void Renderer::destroyMesh(GpuMesh& mesh)
+{
+    if (mesh.indexBuffer)  vmaDestroyBuffer(allocator, mesh.indexBuffer, mesh.indexAlloc);
+    if (mesh.vertexBuffer) vmaDestroyBuffer(allocator, mesh.vertexBuffer, mesh.vertexAlloc);
+    mesh = GpuMesh{};
+}
+
+void Renderer::createMeshResources()
+{
+    boatMesh = uploadMesh(buildBoatMesh());
+    buoyMesh = uploadMesh(buildBuoyMesh());
+}
 
 std::vector<uint8_t> Renderer::readShaderFile(const std::string& filename)
 {
@@ -641,23 +692,8 @@ vk::ShaderModule Renderer::createShaderModule(const std::vector<uint8_t>& code)
     return device.createShaderModule(createInfo);
 }
 
-void Renderer::createGraphicsPipeline()
+void Renderer::createGraphicsPipelines()
 {
-    auto vertCode = readShaderFile("water.vert.spv");
-    auto fragCode = readShaderFile("water.frag.spv");
-
-    vk::ShaderModule vertModule = createShaderModule(vertCode);
-    vk::ShaderModule fragModule = createShaderModule(fragCode);
-
-    vk::PipelineShaderStageCreateInfo stages[] = {
-        vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertModule, "main"),
-        vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragModule, "main"),
-    };
-
-    vk::PipelineVertexInputStateCreateInfo vertexInput;
-    vk::PipelineInputAssemblyStateCreateInfo inputAssembly(
-        {}, vk::PrimitiveTopology::eTriangleList, VK_FALSE);
-
     std::vector<vk::DynamicState> dynamicStates = {
         vk::DynamicState::eViewport,
         vk::DynamicState::eScissor,
@@ -671,6 +707,9 @@ void Renderer::createGraphicsPipeline()
     vk::Rect2D scissor({0, 0}, swapchainExtent);
     vk::PipelineViewportStateCreateInfo viewportState({}, viewport, scissor);
 
+    vk::PipelineInputAssemblyStateCreateInfo inputAssembly(
+        {}, vk::PrimitiveTopology::eTriangleList, VK_FALSE);
+
     vk::PipelineRasterizationStateCreateInfo rasterizer(
         {},
         VK_FALSE,
@@ -683,6 +722,14 @@ void Renderer::createGraphicsPipeline()
     vk::PipelineMultisampleStateCreateInfo multisample(
         {}, vk::SampleCountFlagBits::e1, VK_FALSE);
 
+    vk::PipelineDepthStencilStateCreateInfo depthStencil(
+        {},
+        VK_TRUE,
+        VK_TRUE,
+        vk::CompareOp::eLess,
+        VK_FALSE,
+        VK_FALSE);
+
     vk::PipelineColorBlendAttachmentState colorBlendAttachment(VK_FALSE);
     colorBlendAttachment.colorWriteMask =
         vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
@@ -691,52 +738,96 @@ void Renderer::createGraphicsPipeline()
     vk::PipelineColorBlendStateCreateInfo colorBlend(
         {}, VK_FALSE, vk::LogicOp::eCopy, colorBlendAttachment);
 
-    vk::PushConstantRange pushRange(
-        vk::ShaderStageFlagBits::eFragment,
-        0,
-        sizeof(WaterPushConstants));
+    // 1. Water 3D heightfield pipeline
+    {
+        auto vertCode = readShaderFile("water3d.vert.spv");
+        auto fragCode = readShaderFile("water3d.frag.spv");
+        vk::ShaderModule vertMod = createShaderModule(vertCode);
+        vk::ShaderModule fragMod = createShaderModule(fragCode);
 
-    pipelineLayout = device.createPipelineLayout(
-        vk::PipelineLayoutCreateInfo({}, descriptorSetLayout, pushRange));
+        vk::PipelineShaderStageCreateInfo stages[] = {
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertMod, "main"),
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragMod, "main"),
+        };
 
-    vk::GraphicsPipelineCreateInfo pipelineInfo(
-        {},
-        2, stages,
-        &vertexInput,
-        &inputAssembly,
-        nullptr,
-        &viewportState,
-        &rasterizer,
-        &multisample,
-        nullptr,
-        &colorBlend,
-        &dynamicState,
-        pipelineLayout,
-        renderPass,
-        0);
+        vk::PipelineVertexInputStateCreateInfo emptyInput;
 
-    auto result = device.createGraphicsPipeline(nullptr, pipelineInfo);
-    if (result.result != vk::Result::eSuccess)
-        throw std::runtime_error("Failed to create graphics pipeline.");
+        vk::PushConstantRange pushRange(
+            vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+            0,
+            sizeof(WaterPushConstants));
 
-    graphicsPipeline = result.value;
+        waterPipelineLayout = device.createPipelineLayout(
+            vk::PipelineLayoutCreateInfo({}, descriptorSetLayout, pushRange));
 
-    device.destroyShaderModule(vertModule);
-    device.destroyShaderModule(fragModule);
+        vk::GraphicsPipelineCreateInfo info(
+            {}, 2, stages, &emptyInput, &inputAssembly, nullptr,
+            &viewportState, &rasterizer, &multisample, &depthStencil,
+            &colorBlend, &dynamicState, waterPipelineLayout, renderPass, 0);
 
-    std::cout << "[Ignis] Water graphics pipeline created." << std::endl;
+        auto res = device.createGraphicsPipeline(nullptr, info);
+        if (res.result != vk::Result::eSuccess)
+            throw std::runtime_error("Failed to create water3d pipeline.");
+        waterPipeline = res.value;
+
+        device.destroyShaderModule(vertMod);
+        device.destroyShaderModule(fragMod);
+    }
+
+    // 2. 3D Mesh pipeline (boat & buoy)
+    {
+        auto vertCode = readShaderFile("mesh.vert.spv");
+        auto fragCode = readShaderFile("mesh.frag.spv");
+        vk::ShaderModule vertMod = createShaderModule(vertCode);
+        vk::ShaderModule fragMod = createShaderModule(fragCode);
+
+        vk::PipelineShaderStageCreateInfo stages[] = {
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertMod, "main"),
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragMod, "main"),
+        };
+
+        vk::VertexInputBindingDescription binding(
+            0, sizeof(MeshVertex), vk::VertexInputRate::eVertex);
+
+        vk::VertexInputAttributeDescription attrs[] = {
+            vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, pos)),
+            vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, normal)),
+            vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, color)),
+        };
+
+        vk::PipelineVertexInputStateCreateInfo meshInput({}, binding, attrs);
+
+        vk::PushConstantRange pushRange(
+            vk::ShaderStageFlagBits::eVertex,
+            0,
+            sizeof(MeshPushConstants));
+
+        meshPipelineLayout = device.createPipelineLayout(
+            vk::PipelineLayoutCreateInfo({}, {}, pushRange));
+
+        vk::GraphicsPipelineCreateInfo info(
+            {}, 2, stages, &meshInput, &inputAssembly, nullptr,
+            &viewportState, &rasterizer, &multisample, &depthStencil,
+            &colorBlend, &dynamicState, meshPipelineLayout, renderPass, 0);
+
+        auto res = device.createGraphicsPipeline(nullptr, info);
+        if (res.result != vk::Result::eSuccess)
+            throw std::runtime_error("Failed to create mesh pipeline.");
+        meshPipeline = res.value;
+
+        device.destroyShaderModule(vertMod);
+        device.destroyShaderModule(fragMod);
+    }
+
+    std::cout << "[Ignis] 3D water & mesh pipelines created." << std::endl;
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 10. Framebuffers & Command buffers
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createFramebuffers()
 {
     framebuffers.resize(swapchainImageViews.size());
 
     for (size_t i = 0; i < swapchainImageViews.size(); ++i) {
-        vk::ImageView attachments[] = { swapchainImageViews[i] };
+        vk::ImageView attachments[] = { swapchainImageViews[i], depthImageView };
 
         framebuffers[i] = device.createFramebuffer(
             vk::FramebufferCreateInfo({}, renderPass, attachments,
@@ -766,18 +857,19 @@ void Renderer::createCommandBuffers()
 }
 
 void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
-                                     const WaterPushConstants& push)
+                                     const WaterPushConstants& waterPush,
+                                     const Mat4& boatModel,
+                                     const Mat4& buoyModel)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
     FieldFrame& ff = fieldFrames[currentFrame];
 
-    // Transition field image -> TransferDstOptimal
     vk::ImageLayout oldLayout = ff.layoutInitialized
         ? vk::ImageLayout::eShaderReadOnlyOptimal
         : vk::ImageLayout::eUndefined;
     vk::PipelineStageFlags srcStage = ff.layoutInitialized
-        ? vk::PipelineStageFlagBits::eFragmentShader
+        ? (vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader)
         : vk::PipelineStageFlagBits::eTopOfPipe;
     vk::AccessFlags srcAccess = ff.layoutInitialized
         ? vk::AccessFlagBits::eShaderRead
@@ -806,7 +898,6 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
         ff.stagingBuffer, ff.image,
         vk::ImageLayout::eTransferDstOptimal, region);
 
-    // Transition field image -> ShaderReadOnlyOptimal
     vk::ImageMemoryBarrier toRead(
         vk::AccessFlagBits::eTransferWrite,
         vk::AccessFlagBits::eShaderRead,
@@ -818,28 +909,22 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
 
     cmd.pipelineBarrier(
         vk::PipelineStageFlagBits::eTransfer,
-        vk::PipelineStageFlagBits::eFragmentShader,
+        vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader,
         {}, {}, {}, toRead);
 
     ff.layoutInitialized = true;
 
-    vk::ClearValue clearColor(vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f));
+    vk::ClearValue clearValues[2];
+    clearValues[0] = vk::ClearValue(vk::ClearColorValue(0.42f, 0.68f, 0.88f, 1.0f));
+    clearValues[1] = vk::ClearValue(vk::ClearDepthStencilValue(1.0f, 0));
+
     vk::RenderPassBeginInfo rpInfo(
         renderPass,
         framebuffers[imageIndex],
         vk::Rect2D({0, 0}, swapchainExtent),
-        clearColor);
+        clearValues);
 
     cmd.beginRenderPass(rpInfo, vk::SubpassContents::eInline);
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-    cmd.bindDescriptorSets(
-        vk::PipelineBindPoint::eGraphics,
-        pipelineLayout, 0, descriptorSets[currentFrame], {});
-    cmd.pushConstants(
-        pipelineLayout,
-        vk::ShaderStageFlagBits::eFragment,
-        0,
-        vk::ArrayProxy<const WaterPushConstants>(push));
 
     vk::Viewport viewport(0.0f, 0.0f,
                           static_cast<float>(swapchainExtent.width),
@@ -848,15 +933,42 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
     cmd.setViewport(0, viewport);
     cmd.setScissor(0, vk::Rect2D({0, 0}, swapchainExtent));
 
-    cmd.draw(3, 1, 0, 0);
+    // 1. Draw 3D displaced water & terrain grid
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, waterPipeline);
+    cmd.bindDescriptorSets(
+        vk::PipelineBindPoint::eGraphics,
+        waterPipelineLayout, 0, descriptorSets[currentFrame], {});
+    cmd.pushConstants(
+        waterPipelineLayout,
+        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+        0,
+        vk::ArrayProxy<const WaterPushConstants>(waterPush));
+
+    uint32_t waterVertexCount = 6u * (WaterSim::GRID_W - 1u) * (WaterSim::GRID_H - 1u);
+    cmd.draw(waterVertexCount, 1, 0, 0);
+
+    // 2. Draw 3D Boat & Buoy meshes
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, meshPipeline);
+
+    auto drawGpuMesh = [&](const GpuMesh& m, const Mat4& model) {
+        MeshPushConstants mp{waterPush.viewProj, model};
+        cmd.pushConstants(
+            meshPipelineLayout,
+            vk::ShaderStageFlagBits::eVertex,
+            0,
+            vk::ArrayProxy<const MeshPushConstants>(mp));
+        vk::DeviceSize offset = 0;
+        cmd.bindVertexBuffers(0, m.vertexBuffer, offset);
+        cmd.bindIndexBuffer(m.indexBuffer, 0, vk::IndexType::eUint32);
+        cmd.drawIndexed(m.indexCount, 1, 0, 0, 0);
+    };
+
+    drawGpuMesh(boatMesh, boatModel);
+    drawGpuMesh(buoyMesh, buoyModel);
 
     cmd.endRenderPass();
     cmd.end();
 }
-
-// ───────────────────────────────────────────────────────────────────────────
-// 11. Sync objects
-// ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createSyncObjects()
 {
@@ -885,11 +997,10 @@ void Renderer::requestResize()
     framebufferResized = true;
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Draw
-// ───────────────────────────────────────────────────────────────────────────
-
-bool Renderer::draw(const WaterSim& sim, const WaterPushConstants& push)
+bool Renderer::draw(const WaterSim& sim,
+                    const WaterPushConstants& waterPush,
+                    const Mat4& boatModel,
+                    const Mat4& buoyModel)
 {
     if (framebufferResized) {
         recreateSwapchain();
@@ -925,11 +1036,10 @@ bool Renderer::draw(const WaterSim& sim, const WaterPushConstants& push)
 
     device.resetFences(inFlightFences[currentFrame]);
 
-    // Upload current simulation state into this frame's staging buffer
     sim.packRGBA16F(static_cast<uint16_t*>(fieldFrames[currentFrame].mapped));
 
     commandBuffers[currentFrame].reset();
-    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, push);
+    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel);
 
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     vk::SubmitInfo submitInfo(
@@ -962,10 +1072,6 @@ bool Renderer::draw(const WaterSim& sim, const WaterPushConstants& push)
     return true;
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Swapchain recreation & Cleanup
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::recreateSwapchain()
 {
     int pixelWidth  = 0;
@@ -978,8 +1084,16 @@ void Renderer::recreateSwapchain()
 
     for (auto fb : framebuffers)            device.destroyFramebuffer(fb);
     for (auto iv : swapchainImageViews)     device.destroyImageView(iv);
-    device.destroyPipeline(graphicsPipeline);
-    device.destroyPipelineLayout(pipelineLayout);
+    if (depthImageView) device.destroyImageView(depthImageView);
+    if (depthImage)     vmaDestroyImage(allocator, depthImage, depthAlloc);
+    depthImageView = nullptr;
+    depthImage = nullptr;
+    depthAlloc = nullptr;
+
+    device.destroyPipeline(waterPipeline);
+    device.destroyPipelineLayout(waterPipelineLayout);
+    device.destroyPipeline(meshPipeline);
+    device.destroyPipelineLayout(meshPipelineLayout);
     device.destroyRenderPass(renderPass);
     for (auto sem : renderFinishedSemaphores) device.destroySemaphore(sem);
 
@@ -994,8 +1108,9 @@ void Renderer::recreateSwapchain()
     device.destroySwapchainKHR(oldSwapchain);
 
     createImageViews();
+    createDepthResources();
     createRenderPass();
-    createGraphicsPipeline();
+    createGraphicsPipelines();
     createFramebuffers();
     createRenderFinishedSemaphores();
 
@@ -1006,8 +1121,12 @@ void Renderer::cleanupSwapchain()
 {
     for (auto fb : framebuffers)       device.destroyFramebuffer(fb);
     for (auto iv : swapchainImageViews) device.destroyImageView(iv);
-    device.destroyPipeline(graphicsPipeline);
-    device.destroyPipelineLayout(pipelineLayout);
+    if (depthImageView) device.destroyImageView(depthImageView);
+    if (depthImage)     vmaDestroyImage(allocator, depthImage, depthAlloc);
+    device.destroyPipeline(waterPipeline);
+    device.destroyPipelineLayout(waterPipelineLayout);
+    device.destroyPipeline(meshPipeline);
+    device.destroyPipelineLayout(meshPipelineLayout);
     device.destroyRenderPass(renderPass);
     device.destroySwapchainKHR(swapchain);
 }
@@ -1018,9 +1137,12 @@ void Renderer::destroy()
 
     cleanupSwapchain();
 
+    destroyMesh(boatMesh);
+    destroyMesh(buoyMesh);
+
     for (auto& f : fieldFrames) {
-        if (f.imageView) device.destroyImageView(f.imageView);
-        if (f.image)     vmaDestroyImage(allocator, f.image, f.imageAlloc);
+        if (f.imageView)     device.destroyImageView(f.imageView);
+        if (f.image)         vmaDestroyImage(allocator, f.image, f.imageAlloc);
         if (f.stagingBuffer) vmaDestroyBuffer(allocator, f.stagingBuffer, f.stagingAlloc);
     }
     fieldFrames.clear();
