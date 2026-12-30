@@ -1,4 +1,9 @@
+#define VMA_IMPLEMENTATION
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+
 #include "renderer.hpp"
+#include "water_sim.hpp"
 
 #include <fstream>
 #include <set>
@@ -11,12 +16,10 @@
 
 // ---------------------------------------------------------------------------
 // Vulkan-Hpp dynamic dispatch — provide the storage definition in this TU.
-// The macro expands to the full namespace block with the definition.
 // ---------------------------------------------------------------------------
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 namespace {
-// Highest core API version these headers know about — the ceiling we ask for.
 constexpr uint32_t kIgnisApiVersion = VK_API_VERSION_1_4;
 }
 
@@ -41,35 +44,28 @@ Renderer::debugCallback(vk::DebugUtilsMessageSeverityFlagBitsEXT      severity,
 // Init
 // ───────────────────────────────────────────────────────────────────────────
 
-void Renderer::init(SDL_Window* window, uint32_t width, uint32_t height)
+void Renderer::init(SDL_Window* win, uint32_t width, uint32_t height)
 {
-    // Remember the window so the swapchain can follow its pixel size.
-    this->window = window;
+    this->window = win;
 
-    // 1.  Load Vulkan function pointers (linked against libvulkan.so)
     VULKAN_HPP_DEFAULT_DISPATCHER.init(vkGetInstanceProcAddr);
 
-    // 2.  Instance
     createInstance();
     VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
-    // 3.  Debug messenger (after instance extensions are loaded)
     setupDebugMessenger();
-
-    // 4.  Surface
-    createSurface(window);
-
-    // 5.  Physical device
+    createSurface(win);
     pickPhysicalDevice();
-
-    // 6.  Logical device
     createLogicalDevice();
     VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
 
-    // 7.  Swapchain + friends
+    createAllocator();
     createSwapchain(width, height);
     createImageViews();
     createRenderPass();
+    createDescriptorSetLayout();
+    createFieldResources();
+    createDescriptorPoolAndSets();
     createGraphicsPipeline();
     createFramebuffers();
     createCommandPool();
@@ -83,28 +79,22 @@ void Renderer::init(SDL_Window* window, uint32_t width, uint32_t height)
 
 void Renderer::createInstance()
 {
-    // --- API version ---
-    // Request what the loader reports, capped at what we are built against.
-    // vkEnumerateInstanceVersion only exists on loaders >= 1.1, so probe the raw
-    // entry point first and stay on 1.0 rather than throwing on old loaders.
     uint32_t apiVersion = VK_API_VERSION_1_0;
     if (vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion") != nullptr) {
         uint32_t loaderVersion = vk::enumerateInstanceVersion();
         if (loaderVersion != 0)
             apiVersion = std::min(loaderVersion, kIgnisApiVersion);
     }
+    vulkanApiVersion = apiVersion;
 
     std::cout << "[Ignis] Using Vulkan API "
               << VK_API_VERSION_MAJOR(apiVersion) << "."
               << VK_API_VERSION_MINOR(apiVersion) << "."
               << VK_API_VERSION_PATCH(apiVersion) << std::endl;
 
-    // --- Validation layers ---
     const char* validationLayer = "VK_LAYER_KHRONOS_validation";
-
     std::vector<const char*> enabledLayers;
 #ifndef NDEBUG
-    // Check availability
     auto availableLayers = vk::enumerateInstanceLayerProperties();
     bool found = false;
     for (auto& layer : availableLayers) {
@@ -115,21 +105,22 @@ void Renderer::createInstance()
     }
     if (found) {
         enabledLayers.push_back(validationLayer);
-        std::cout << "[Ignis] Validation layer enabled." << std::endl;
     } else {
-        std::cout << "[Ignis] Validation layer not found — skipping." << std::endl;
+        std::cout << "[Ignis] Validation layer not found; continuing without it." << std::endl;
     }
 #endif
 
-    // --- Extensions (SDL surface + debug utils) ---
     uint32_t sdlExtCount = 0;
-    const char* const* sdlExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
-    std::vector<const char*> extensions(sdlExtensions, sdlExtensions + sdlExtCount);
+    const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
+    if (!sdlExts || sdlExtCount == 0)
+        throw std::runtime_error("SDL_Vulkan_GetInstanceExtensions failed.");
+
+    std::vector<const char*> extensions(sdlExts, sdlExts + sdlExtCount);
+    auto availableExts = vk::enumerateInstanceExtensionProperties();
 
 #ifndef NDEBUG
-    // Only ask for debug utils when the loader actually advertises it, so the
-    // instance is still created on minimal loader builds.
-    for (const auto& ext : vk::enumerateInstanceExtensionProperties()) {
+    debugUtilsEnabled = false;
+    for (const auto& ext : availableExts) {
         if (std::strcmp(ext.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
             debugUtilsEnabled = true;
             break;
@@ -138,15 +129,14 @@ void Renderer::createInstance()
     if (debugUtilsEnabled) {
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     } else {
-        std::cout << "[Ignis] " VK_EXT_DEBUG_UTILS_EXTENSION_NAME
-                  << " not advertised — debug messenger disabled." << std::endl;
+        std::cout << "[Ignis] " << VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+                  << " not available; debug messenger disabled." << std::endl;
     }
 #endif
 
-    // --- App info ---
-    vk::ApplicationInfo appInfo("Ignis", VK_MAKE_VERSION(0, 1, 0),
-                                "Ignis Engine", VK_MAKE_VERSION(0, 1, 0),
-                                 apiVersion);
+    vk::ApplicationInfo appInfo("Ignis", VK_MAKE_VERSION(0, 2, 0),
+                                "Ignis Engine", VK_MAKE_VERSION(0, 2, 0),
+                                apiVersion);
 
     vk::InstanceCreateInfo createInfo({}, &appInfo,
                                       enabledLayers.size(), enabledLayers.data(),
@@ -163,7 +153,7 @@ void Renderer::createInstance()
 void Renderer::setupDebugMessenger()
 {
 #ifndef NDEBUG
-    if (!debugUtilsEnabled) return;   // already reported in createInstance()
+    if (!debugUtilsEnabled) return;
 
     vk::DebugUtilsMessengerCreateInfoEXT msgInfo(
         {},
@@ -183,10 +173,10 @@ void Renderer::setupDebugMessenger()
 // 3. Surface
 // ───────────────────────────────────────────────────────────────────────────
 
-void Renderer::createSurface(SDL_Window* window)
+void Renderer::createSurface(SDL_Window* win)
 {
     VkSurfaceKHR rawSurface;
-    if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &rawSurface)) {
+    if (!SDL_Vulkan_CreateSurface(win, instance, nullptr, &rawSurface)) {
         throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
     }
     surface = vk::SurfaceKHR(rawSurface);
@@ -202,14 +192,10 @@ QueueFamilyIndices Renderer::findQueueFamilies(vk::PhysicalDevice dev) const
     auto families = dev.getQueueFamilyProperties();
 
     for (uint32_t i = 0; i < families.size(); ++i) {
-        // First match wins: a later family must not overwrite an index we
-        // already recorded, otherwise graphics/present could be split across
-        // two families even when one family supports both.
         if (!indices.graphics.has_value() &&
             (families[i].queueFlags & vk::QueueFlagBits::eGraphics))
             indices.graphics = i;
 
-        // Present support is surface-specific and independent of queue flags.
         if (!indices.present.has_value() &&
             dev.getSurfaceSupportKHR(i, surface))
             indices.present = i;
@@ -233,16 +219,10 @@ bool Renderer::isDeviceSuitable(vk::PhysicalDevice dev) const
     auto indices = findQueueFamilies(dev);
     if (!indices.isComplete()) return false;
 
-    auto props = dev.getProperties();
-    auto features = dev.getFeatures();
-
-    // We need samplerAnisotropy for future use, not strictly required now
-    (void)features;
-
-    // Must support at least one swapchain format + present mode
     auto support = querySwapchainSupport(dev);
     if (support.formats.empty() || support.presentModes.empty()) return false;
 
+    auto props = dev.getProperties();
     std::cout << "[Ignis] Picked GPU: " << props.deviceName
               << " (type: " << vk::to_string(props.deviceType) << ")" << std::endl;
 
@@ -255,7 +235,6 @@ void Renderer::pickPhysicalDevice()
     if (devices.empty())
         throw std::runtime_error("No Vulkan-capable GPU found.");
 
-    // Prefer discrete GPU
     for (auto& dev : devices) {
         if (dev.getProperties().deviceType == vk::PhysicalDeviceType::eDiscreteGpu &&
             isDeviceSuitable(dev)) {
@@ -264,7 +243,6 @@ void Renderer::pickPhysicalDevice()
         }
     }
 
-    // Fall back to any suitable device
     for (auto& dev : devices) {
         if (isDeviceSuitable(dev)) {
             physicalDevice = dev;
@@ -276,14 +254,13 @@ void Renderer::pickPhysicalDevice()
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// 5. Logical device
+// 5. Logical device & VMA allocator
 // ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createLogicalDevice()
 {
     auto indices = findQueueFamilies(physicalDevice);
 
-    // Use a set to handle the case where graphics == present
     std::set<uint32_t> uniqueFamilies = { indices.graphics.value(), indices.present.value() };
     float queuePriority = 1.0f;
 
@@ -292,7 +269,6 @@ void Renderer::createLogicalDevice()
         queueInfos.push_back(vk::DeviceQueueCreateInfo({}, family, 1, &queuePriority));
     }
 
-    // Device extensions — swapchain support is mandatory for a presenter.
     std::vector<const char*> deviceExtensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
 
     auto availableExtensions = physicalDevice.enumerateDeviceExtensionProperties();
@@ -306,24 +282,36 @@ void Renderer::createLogicalDevice()
         }
         if (!supported) {
             throw std::runtime_error(
-                "GPU '" + std::string(physicalDevice.getProperties().deviceName) +
-                "' does not support required device extension " + required);
+                "GPU " + std::string(physicalDevice.getProperties().deviceName) +
+                " does not support required device extension " + required);
         }
     }
 
-    // No optional features are required yet.
-    vk::DeviceCreateInfo createInfo({},
-                                    queueInfos,
-                                    {},             // no layers
-                                    deviceExtensions,
-                                    nullptr);       // no features
-
+    vk::DeviceCreateInfo createInfo({}, queueInfos, {}, deviceExtensions, nullptr);
     device = physicalDevice.createDevice(createInfo);
 
     graphicsQueue = device.getQueue(indices.graphics.value(), 0);
     presentQueue  = device.getQueue(indices.present.value(),  0);
 
     std::cout << "[Ignis] Logical device created." << std::endl;
+}
+
+void Renderer::createAllocator()
+{
+    VmaVulkanFunctions vulkanFunctions{};
+    vulkanFunctions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
+    vulkanFunctions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+
+    VmaAllocatorCreateInfo allocInfo{};
+    allocInfo.vulkanApiVersion = vulkanApiVersion;
+    allocInfo.physicalDevice   = physicalDevice;
+    allocInfo.device           = device;
+    allocInfo.instance         = instance;
+    allocInfo.pVulkanFunctions = &vulkanFunctions;
+
+    if (vmaCreateAllocator(&allocInfo, &allocator) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create VMA allocator.");
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -333,113 +321,85 @@ void Renderer::createLogicalDevice()
 vk::SurfaceFormatKHR Renderer::chooseSwapSurfaceFormat(
     const std::vector<vk::SurfaceFormatKHR>& available) const
 {
-    // Callers (querySwapchainSupport / isDeviceSuitable) already reject empty
-    // format lists, but never index an empty container if they ever don't.
     if (available.empty())
         throw std::runtime_error("chooseSwapSurfaceFormat: no surface formats available.");
 
-    // 1. Exact preferred pair: 8-bit BGRA sRGB into an sRGB nonlinear surface.
     for (auto& fmt : available) {
         if (fmt.format == vk::Format::eB8G8R8A8Srgb &&
             fmt.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear)
             return fmt;
     }
 
-    // 2. Any other sRGB format, still with an sRGB nonlinear colour space.
     for (auto& fmt : available) {
         if (fmt.colorSpace != vk::ColorSpaceKHR::eSrgbNonlinear) continue;
         switch (fmt.format) {
             case vk::Format::eR8G8B8A8Srgb:
             case vk::Format::eB8G8R8A8Srgb:
             case vk::Format::eA8B8G8R8SrgbPack32:
-            case vk::Format::eR8G8B8Srgb:
-            case vk::Format::eB8G8R8Srgb:
                 return fmt;
             default:
                 break;
         }
     }
 
-    // 3. Any format that at least presents through an sRGB nonlinear space,
-    //    even if the format itself is linear.
     for (auto& fmt : available) {
         if (fmt.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear)
             return fmt;
     }
 
-    // 4. Nothing preferred is offered — take what the surface reports first.
-    return available.front();
+    return available[0];
 }
 
 vk::PresentModeKHR Renderer::chooseSwapPresentMode(
     const std::vector<vk::PresentModeKHR>& available) const
 {
-    // Prefer Mailbox (triple-buffering, low latency) over FIFO
     for (auto& mode : available) {
-        if (mode == vk::PresentModeKHR::eMailbox) return mode;
+        if (mode == vk::PresentModeKHR::eMailbox)
+            return mode;
     }
-    return vk::PresentModeKHR::eFifo; // always available
+    return vk::PresentModeKHR::eFifo;
 }
 
-vk::Extent2D Renderer::chooseSwapExtent(const vk::SurfaceCapabilitiesKHR& caps,
-                                         uint32_t width, uint32_t height) const
+vk::Extent2D Renderer::chooseSwapExtent(
+    const vk::SurfaceCapabilitiesKHR& caps, uint32_t width, uint32_t height) const
 {
-    // The surface dictates the size (typically when it is exactly window-sized).
-    if (caps.currentExtent.width != UINT32_MAX)
+    if (caps.currentExtent.width != UINT32_MAX) {
         return caps.currentExtent;
-
-    // The surface lets us choose. Vulkan guarantees minImageExtent >= 1x1 but
-    // be defensive so the result can never be 0x0. The caller's width/height
-    // may be stale (e.g. 800x600) or 0 for a minimised window; clamping to
-    // [min, max] turns the 0 case into minImageExtent instead of an illegal
-    // 0x0 swapchain.
-    const uint32_t minW = std::max(caps.minImageExtent.width,  1u);
-    const uint32_t minH = std::max(caps.minImageExtent.height, 1u);
-    const uint32_t maxW = std::max(caps.maxImageExtent.width,  minW);
-    const uint32_t maxH = std::max(caps.maxImageExtent.height, minH);
-
-    return vk::Extent2D{
-        std::clamp(width,  minW, maxW),
-        std::clamp(height, minH, maxH),
-    };
+    }
+    vk::Extent2D actual(width, height);
+    actual.width  = std::clamp(actual.width,  caps.minImageExtent.width,  caps.maxImageExtent.width);
+    actual.height = std::clamp(actual.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+    return actual;
 }
 
 void Renderer::createSwapchain(uint32_t width, uint32_t height,
                                vk::SwapchainKHR oldSwapchain)
 {
     auto support = querySwapchainSupport(physicalDevice);
+
     auto surfaceFormat = chooseSwapSurfaceFormat(support.formats);
     auto presentMode   = chooseSwapPresentMode(support.presentModes);
     auto extent        = chooseSwapExtent(support.capabilities, width, height);
 
-    // Ask for one more image than the minimum so the driver is not forced to
-    // wait on the presentation engine, but stay inside the legal range.
     uint32_t imageCount = support.capabilities.minImageCount + 1;
-    if (support.capabilities.maxImageCount > 0 && imageCount > support.capabilities.maxImageCount)
+    if (support.capabilities.maxImageCount > 0 &&
+        imageCount > support.capabilities.maxImageCount) {
         imageCount = support.capabilities.maxImageCount;
-    if (imageCount < support.capabilities.minImageCount)
-        imageCount = support.capabilities.minImageCount;
+    }
 
-    // Composite alpha: only bits reported in supportedCompositeAlpha are legal.
-    // Prefer a fully opaque swapchain, then anything else the surface allows.
-    static constexpr vk::CompositeAlphaFlagBitsKHR kCompositeAlphaOrder[] = {
+    vk::CompositeAlphaFlagBitsKHR compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+    const vk::CompositeAlphaFlagBitsKHR alphaCandidates[] = {
         vk::CompositeAlphaFlagBitsKHR::eOpaque,
         vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
         vk::CompositeAlphaFlagBitsKHR::ePostMultiplied,
         vk::CompositeAlphaFlagBitsKHR::eInherit,
     };
-    const VkCompositeAlphaFlagsKHR supportedAlpha =
-        static_cast<VkCompositeAlphaFlagsKHR>(support.capabilities.supportedCompositeAlpha);
-    vk::CompositeAlphaFlagBitsKHR compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
-    for (auto candidate : kCompositeAlphaOrder) {
-        if (supportedAlpha & static_cast<VkCompositeAlphaFlagsKHR>(candidate)) {
+    for (auto candidate : alphaCandidates) {
+        if (support.capabilities.supportedCompositeAlpha & candidate) {
             compositeAlpha = candidate;
             break;
         }
     }
-
-    auto indices = findQueueFamilies(physicalDevice);
-    uint32_t families[] = { indices.graphics.value(), indices.present.value() };
 
     vk::SwapchainCreateInfoKHR createInfo(
         {},
@@ -448,36 +408,37 @@ void Renderer::createSwapchain(uint32_t width, uint32_t height,
         surfaceFormat.format,
         surfaceFormat.colorSpace,
         extent,
-        1,                                 // image array layers
-        vk::ImageUsageFlagBits::eColorAttachment);
+        1,
+        vk::ImageUsageFlagBits::eColorAttachment,
+        vk::SharingMode::eExclusive,
+        {},
+        support.capabilities.currentTransform,
+        compositeAlpha,
+        presentMode,
+        VK_TRUE,
+        oldSwapchain);
+
+    auto indices = findQueueFamilies(physicalDevice);
+    uint32_t queueFamilyIndices[] = { indices.graphics.value(), indices.present.value() };
 
     if (indices.graphics != indices.present) {
-        createInfo.imageSharingMode = vk::SharingMode::eConcurrent;
+        createInfo.imageSharingMode      = vk::SharingMode::eConcurrent;
         createInfo.queueFamilyIndexCount = 2;
-        createInfo.pQueueFamilyIndices   = families;
-    } else {
-        createInfo.imageSharingMode = vk::SharingMode::eExclusive;
+        createInfo.pQueueFamilyIndices   = queueFamilyIndices;
     }
 
-    createInfo.preTransform   = support.capabilities.currentTransform;
-    createInfo.compositeAlpha = compositeAlpha;
-    createInfo.presentMode    = presentMode;
-    createInfo.clipped        = VK_TRUE;
-    // Hand the retired swapchain to the driver so it can recycle its images
-    // instead of allocating a fresh set. Caller destroys the old handle.
-    createInfo.oldSwapchain   = oldSwapchain;
-
-    swapchain          = device.createSwapchainKHR(createInfo);
-    swapchainImages    = device.getSwapchainImagesKHR(swapchain);
+    swapchain            = device.createSwapchainKHR(createInfo);
+    swapchainImages      = device.getSwapchainImagesKHR(swapchain);
     swapchainImageFormat = surfaceFormat.format;
-    swapchainExtent    = extent;
+    swapchainExtent      = extent;
 
-    std::cout << "[Ignis] Swapchain created: " << swapchainImages.size()
-              << " images, " << extent.width << "x" << extent.height << std::endl;
+    std::cout << "[Ignis] Swapchain created: "
+              << swapchainImages.size() << " images, "
+              << swapchainExtent.width << "x" << swapchainExtent.height << std::endl;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// 7. Image views
+// 7. Image views & Render pass
 // ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createImageViews()
@@ -490,21 +451,15 @@ void Renderer::createImageViews()
             swapchainImages[i],
             vk::ImageViewType::e2D,
             swapchainImageFormat,
-            vk::ComponentMapping(),
+            {},
             vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
 
         swapchainImageViews[i] = device.createImageView(viewInfo);
     }
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 8. Render pass
-// ───────────────────────────────────────────────────────────────────────────
-// Single subpass with one color attachment (cleared to black then drawn on).
-
 void Renderer::createRenderPass()
 {
-    // Color attachment
     vk::AttachmentDescription colorAttachment(
         {},
         swapchainImageFormat,
@@ -513,115 +468,222 @@ void Renderer::createRenderPass()
         vk::AttachmentStoreOp::eStore,
         vk::AttachmentLoadOp::eDontCare,
         vk::AttachmentStoreOp::eDontCare,
-        vk::ImageLayout::eUndefined,                     // initial
-        vk::ImageLayout::ePresentSrcKHR);                // final
+        vk::ImageLayout::eUndefined,
+        vk::ImageLayout::ePresentSrcKHR);
 
     vk::AttachmentReference colorRef(0, vk::ImageLayout::eColorAttachmentOptimal);
 
     vk::SubpassDescription subpass(
         {},
         vk::PipelineBindPoint::eGraphics,
-        0, nullptr,          // input attachments
-        1, &colorRef,        // color attachments
-        nullptr,             // resolve
-        nullptr);            // depth/stencil
+        {},
+        colorRef);
 
-    // Dependency: wait for color attachment to become available
     vk::SubpassDependency dependency(
-        VK_SUBPASS_EXTERNAL,
-        0,
+        VK_SUBPASS_EXTERNAL, 0,
         vk::PipelineStageFlagBits::eColorAttachmentOutput,
         vk::PipelineStageFlagBits::eColorAttachmentOutput,
         {},
         vk::AccessFlagBits::eColorAttachmentWrite);
 
-    renderPass = device.createRenderPass(
-        vk::RenderPassCreateInfo({}, colorAttachment, subpass, dependency));
+    vk::RenderPassCreateInfo rpInfo({}, colorAttachment, subpass, dependency);
+    renderPass = device.createRenderPass(rpInfo);
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// 8. Descriptors & Water Field Texture Resources
+// ───────────────────────────────────────────────────────────────────────────
+
+void Renderer::createDescriptorSetLayout()
+{
+    vk::DescriptorSetLayoutBinding samplerBinding(
+        0,
+        vk::DescriptorType::eCombinedImageSampler,
+        1,
+        vk::ShaderStageFlagBits::eFragment);
+
+    descriptorSetLayout = device.createDescriptorSetLayout(
+        vk::DescriptorSetLayoutCreateInfo({}, samplerBinding));
+}
+
+void Renderer::createFieldResources()
+{
+    fieldFrames.resize(MAX_FRAMES_IN_FLIGHT);
+    const vk::DeviceSize bufferSize =
+        static_cast<vk::DeviceSize>(WaterSim::GRID_W) * WaterSim::GRID_H * 4 * sizeof(uint16_t);
+
+    for (auto& f : fieldFrames) {
+        // Staging buffer (host visible, persistently mapped)
+        VkBufferCreateInfo bufInfo{};
+        bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufInfo.size  = bufferSize;
+        bufInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+        VmaAllocationCreateInfo bufAllocInfo{};
+        bufAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+        bufAllocInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        VkBuffer rawBuf = VK_NULL_HANDLE;
+        VmaAllocationInfo mappedInfo{};
+        if (vmaCreateBuffer(allocator, &bufInfo, &bufAllocInfo, &rawBuf, &f.stagingAlloc, &mappedInfo) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to create field staging buffer.");
+        }
+        f.stagingBuffer = vk::Buffer(rawBuf);
+        f.mapped        = mappedInfo.pMappedData;
+
+        // Device-local R16G16B16A16_SFLOAT texture
+        VkImageCreateInfo imgInfo{};
+        imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imgInfo.imageType     = VK_IMAGE_TYPE_2D;
+        imgInfo.format        = VK_FORMAT_R16G16B16A16_SFLOAT;
+        imgInfo.extent        = { WaterSim::GRID_W, WaterSim::GRID_H, 1 };
+        imgInfo.mipLevels     = 1;
+        imgInfo.arrayLayers   = 1;
+        imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+        imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+        imgInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+        VmaAllocationCreateInfo imgAllocInfo{};
+        imgAllocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+        VkImage rawImg = VK_NULL_HANDLE;
+        if (vmaCreateImage(allocator, &imgInfo, &imgAllocInfo, &rawImg, &f.imageAlloc, nullptr) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to create field image.");
+        }
+        f.image = vk::Image(rawImg);
+
+        vk::ImageViewCreateInfo viewInfo(
+            {},
+            f.image,
+            vk::ImageViewType::e2D,
+            vk::Format::eR16G16B16A16Sfloat,
+            {},
+            vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
+        f.imageView = device.createImageView(viewInfo);
+        f.layoutInitialized = false;
+    }
+
+    vk::SamplerCreateInfo samplerInfo(
+        {},
+        vk::Filter::eLinear,
+        vk::Filter::eLinear,
+        vk::SamplerMipmapMode::eNearest,
+        vk::SamplerAddressMode::eClampToEdge,
+        vk::SamplerAddressMode::eClampToEdge,
+        vk::SamplerAddressMode::eClampToEdge);
+    fieldSampler = device.createSampler(samplerInfo);
+}
+
+void Renderer::createDescriptorPoolAndSets()
+{
+    vk::DescriptorPoolSize poolSize(
+        vk::DescriptorType::eCombinedImageSampler,
+        static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT));
+
+    descriptorPool = device.createDescriptorPool(
+        vk::DescriptorPoolCreateInfo({}, static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT), poolSize));
+
+    std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
+    descriptorSets = device.allocateDescriptorSets(
+        vk::DescriptorSetAllocateInfo(descriptorPool, layouts));
+
+    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk::DescriptorImageInfo imgInfo(
+            fieldSampler,
+            fieldFrames[i].imageView,
+            vk::ImageLayout::eShaderReadOnlyOptimal);
+
+        vk::WriteDescriptorSet write(
+            descriptorSets[i],
+            0, 0,
+            vk::DescriptorType::eCombinedImageSampler,
+            imgInfo);
+        device.updateDescriptorSets(write, {});
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
 // 9. Graphics pipeline
 // ───────────────────────────────────────────────────────────────────────────
-// Shaders have vertex positions hardcoded via gl_VertexIndex, so no
-// vertex-input descriptors are needed.
 
-std::vector<uint8_t> Renderer::readFile(const std::string& path)
+std::vector<uint8_t> Renderer::readShaderFile(const std::string& filename)
 {
-    std::ifstream file(path, std::ios::ate | std::ios::binary);
-    if (!file.is_open())
-        throw std::runtime_error("Failed to open shader: " + path);
+    std::vector<std::string> candidates = {
+        std::string(SHADER_DIR) + filename,
+        std::string("shaders/") + filename,
+    };
+    if (const char* base = SDL_GetBasePath()) {
+        candidates.push_back(std::string(base) + "shaders/" + filename);
+        candidates.push_back(std::string(base) + "../shaders/" + filename);
+    }
 
-    size_t size = static_cast<size_t>(file.tellg());
-    std::vector<uint8_t> buffer(size);
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(size));
-    file.close();
-    return buffer;
+    for (const auto& path : candidates) {
+        std::ifstream file(path, std::ios::ate | std::ios::binary);
+        if (!file.is_open()) continue;
+
+        size_t fileSize = static_cast<size_t>(file.tellg());
+        std::vector<uint8_t> buffer(fileSize);
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
+        return buffer;
+    }
+
+    throw std::runtime_error("Failed to open shader: " + filename);
 }
 
 vk::ShaderModule Renderer::createShaderModule(const std::vector<uint8_t>& code)
 {
-    return device.createShaderModule(
-        vk::ShaderModuleCreateInfo({}, code.size(),
-                                   reinterpret_cast<const uint32_t*>(code.data())));
+    vk::ShaderModuleCreateInfo createInfo(
+        {},
+        code.size(),
+        reinterpret_cast<const uint32_t*>(code.data()));
+    return device.createShaderModule(createInfo);
 }
 
 void Renderer::createGraphicsPipeline()
 {
-    // Load SPIR-V
-    auto vertCode = readFile(SHADER_DIR "triangle.vert.spv");
-    auto fragCode = readFile(SHADER_DIR "triangle.frag.spv");
+    auto vertCode = readShaderFile("water.vert.spv");
+    auto fragCode = readShaderFile("water.frag.spv");
 
     vk::ShaderModule vertModule = createShaderModule(vertCode);
     vk::ShaderModule fragModule = createShaderModule(fragCode);
 
-    vk::PipelineShaderStageCreateInfo vertStage(
-        {}, vk::ShaderStageFlagBits::eVertex, vertModule, "main");
-    vk::PipelineShaderStageCreateInfo fragStage(
-        {}, vk::ShaderStageFlagBits::eFragment, fragModule, "main");
+    vk::PipelineShaderStageCreateInfo stages[] = {
+        vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertModule, "main"),
+        vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragModule, "main"),
+    };
 
-    vk::PipelineShaderStageCreateInfo stages[] = { vertStage, fragStage };
-
-    // No vertex input (hardcoded in shader)
-    vk::PipelineVertexInputStateCreateInfo vertexInput({}, 0, nullptr, 0, nullptr);
-
+    vk::PipelineVertexInputStateCreateInfo vertexInput;
     vk::PipelineInputAssemblyStateCreateInfo inputAssembly(
         {}, vk::PrimitiveTopology::eTriangleList, VK_FALSE);
 
-    // Dynamic viewport + scissor
     std::vector<vk::DynamicState> dynamicStates = {
         vk::DynamicState::eViewport,
         vk::DynamicState::eScissor,
     };
-
     vk::PipelineDynamicStateCreateInfo dynamicState({}, dynamicStates);
 
-    // Dummy viewport + scissor (will be overridden at draw time)
     vk::Viewport viewport(0.0f, 0.0f,
                           static_cast<float>(swapchainExtent.width),
                           static_cast<float>(swapchainExtent.height),
                           0.0f, 1.0f);
     vk::Rect2D scissor({0, 0}, swapchainExtent);
-
     vk::PipelineViewportStateCreateInfo viewportState({}, viewport, scissor);
 
-    // Rasterizer
     vk::PipelineRasterizationStateCreateInfo rasterizer(
         {},
-        VK_FALSE,                    // depthClamp
-        VK_FALSE,                    // discard
+        VK_FALSE,
+        VK_FALSE,
         vk::PolygonMode::eFill,
-        vk::CullModeFlagBits::eBack,
-        vk::FrontFace::eClockwise,    // vulkan is Y-down by default
+        vk::CullModeFlagBits::eNone,
+        vk::FrontFace::eClockwise,
         VK_FALSE, 0.0f, 0.0f, 0.0f, 1.0f);
 
-    // Multisampling off
     vk::PipelineMultisampleStateCreateInfo multisample(
         {}, vk::SampleCountFlagBits::e1, VK_FALSE);
 
-    // Color blending — just write the output
-    vk::PipelineColorBlendAttachmentState colorBlendAttachment(
-        VK_FALSE);
+    vk::PipelineColorBlendAttachmentState colorBlendAttachment(VK_FALSE);
     colorBlendAttachment.colorWriteMask =
         vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
         vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
@@ -629,42 +691,44 @@ void Renderer::createGraphicsPipeline()
     vk::PipelineColorBlendStateCreateInfo colorBlend(
         {}, VK_FALSE, vk::LogicOp::eCopy, colorBlendAttachment);
 
-    // Empty pipeline layout (no descriptors, no push constants yet)
-    pipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo());
+    vk::PushConstantRange pushRange(
+        vk::ShaderStageFlagBits::eFragment,
+        0,
+        sizeof(WaterPushConstants));
 
-    // Create pipeline
+    pipelineLayout = device.createPipelineLayout(
+        vk::PipelineLayoutCreateInfo({}, descriptorSetLayout, pushRange));
+
     vk::GraphicsPipelineCreateInfo pipelineInfo(
         {},
         2, stages,
         &vertexInput,
         &inputAssembly,
-        nullptr,    // tessellation
+        nullptr,
         &viewportState,
         &rasterizer,
         &multisample,
-        nullptr,    // depth stencil
+        nullptr,
         &colorBlend,
         &dynamicState,
         pipelineLayout,
         renderPass,
-        0);         // subpass index
+        0);
 
     auto result = device.createGraphicsPipeline(nullptr, pipelineInfo);
-
     if (result.result != vk::Result::eSuccess)
         throw std::runtime_error("Failed to create graphics pipeline.");
 
     graphicsPipeline = result.value;
 
-    // Clean up shader modules (no longer needed after pipeline creation)
     device.destroyShaderModule(vertModule);
     device.destroyShaderModule(fragModule);
 
-    std::cout << "[Ignis] Graphics pipeline created." << std::endl;
+    std::cout << "[Ignis] Water graphics pipeline created." << std::endl;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// 10. Framebuffers
+// 10. Framebuffers & Command buffers
 // ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createFramebuffers()
@@ -681,10 +745,6 @@ void Renderer::createFramebuffers()
     }
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// 11. Command pool
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::createCommandPool()
 {
     auto indices = findQueueFamilies(physicalDevice);
@@ -693,43 +753,6 @@ void Renderer::createCommandPool()
         vk::CommandPoolCreateInfo(
             vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
             indices.graphics.value()));
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// 12. Command buffers — record once, reuse each frame
-// ───────────────────────────────────────────────────────────────────────────
-
-void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex)
-{
-    vk::CommandBufferBeginInfo beginInfo;
-
-    cmd.begin(beginInfo);
-
-    vk::ClearValue clearColor(vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f));
-
-    vk::RenderPassBeginInfo rpInfo(
-        renderPass,
-        framebuffers[imageIndex],
-        vk::Rect2D({0, 0}, swapchainExtent),
-        clearColor);
-
-    cmd.beginRenderPass(rpInfo, vk::SubpassContents::eInline);
-
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-
-    vk::Viewport viewport(0.0f, 0.0f,
-                          static_cast<float>(swapchainExtent.width),
-                          static_cast<float>(swapchainExtent.height),
-                          0.0f, 1.0f);
-    cmd.setViewport(0, viewport);
-
-    vk::Rect2D scissor({0, 0}, swapchainExtent);
-    cmd.setScissor(0, scissor);
-
-    cmd.draw(3, 1, 0, 0);    // 3 vertices, 1 instance
-
-    cmd.endRenderPass();
-    cmd.end();
 }
 
 void Renderer::createCommandBuffers()
@@ -742,8 +765,97 @@ void Renderer::createCommandBuffers()
     commandBuffers = device.allocateCommandBuffers(allocInfo);
 }
 
+void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
+                                     const WaterPushConstants& push)
+{
+    cmd.begin(vk::CommandBufferBeginInfo{});
+
+    FieldFrame& ff = fieldFrames[currentFrame];
+
+    // Transition field image -> TransferDstOptimal
+    vk::ImageLayout oldLayout = ff.layoutInitialized
+        ? vk::ImageLayout::eShaderReadOnlyOptimal
+        : vk::ImageLayout::eUndefined;
+    vk::PipelineStageFlags srcStage = ff.layoutInitialized
+        ? vk::PipelineStageFlagBits::eFragmentShader
+        : vk::PipelineStageFlagBits::eTopOfPipe;
+    vk::AccessFlags srcAccess = ff.layoutInitialized
+        ? vk::AccessFlagBits::eShaderRead
+        : vk::AccessFlags{};
+
+    vk::ImageMemoryBarrier toDst(
+        srcAccess,
+        vk::AccessFlagBits::eTransferWrite,
+        oldLayout,
+        vk::ImageLayout::eTransferDstOptimal,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        ff.image,
+        vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
+
+    cmd.pipelineBarrier(
+        srcStage, vk::PipelineStageFlagBits::eTransfer,
+        {}, {}, {}, toDst);
+
+    vk::BufferImageCopy region(
+        0, 0, 0,
+        vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
+        vk::Offset3D{0, 0, 0},
+        vk::Extent3D{WaterSim::GRID_W, WaterSim::GRID_H, 1});
+
+    cmd.copyBufferToImage(
+        ff.stagingBuffer, ff.image,
+        vk::ImageLayout::eTransferDstOptimal, region);
+
+    // Transition field image -> ShaderReadOnlyOptimal
+    vk::ImageMemoryBarrier toRead(
+        vk::AccessFlagBits::eTransferWrite,
+        vk::AccessFlagBits::eShaderRead,
+        vk::ImageLayout::eTransferDstOptimal,
+        vk::ImageLayout::eShaderReadOnlyOptimal,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        ff.image,
+        vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
+
+    cmd.pipelineBarrier(
+        vk::PipelineStageFlagBits::eTransfer,
+        vk::PipelineStageFlagBits::eFragmentShader,
+        {}, {}, {}, toRead);
+
+    ff.layoutInitialized = true;
+
+    vk::ClearValue clearColor(vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f));
+    vk::RenderPassBeginInfo rpInfo(
+        renderPass,
+        framebuffers[imageIndex],
+        vk::Rect2D({0, 0}, swapchainExtent),
+        clearColor);
+
+    cmd.beginRenderPass(rpInfo, vk::SubpassContents::eInline);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
+    cmd.bindDescriptorSets(
+        vk::PipelineBindPoint::eGraphics,
+        pipelineLayout, 0, descriptorSets[currentFrame], {});
+    cmd.pushConstants(
+        pipelineLayout,
+        vk::ShaderStageFlagBits::eFragment,
+        0,
+        vk::ArrayProxy<const WaterPushConstants>(push));
+
+    vk::Viewport viewport(0.0f, 0.0f,
+                          static_cast<float>(swapchainExtent.width),
+                          static_cast<float>(swapchainExtent.height),
+                          0.0f, 1.0f);
+    cmd.setViewport(0, viewport);
+    cmd.setScissor(0, vk::Rect2D({0, 0}, swapchainExtent));
+
+    cmd.draw(3, 1, 0, 0);
+
+    cmd.endRenderPass();
+    cmd.end();
+}
+
 // ───────────────────────────────────────────────────────────────────────────
-// 13. Sync objects
+// 11. Sync objects
 // ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::createSyncObjects()
@@ -762,10 +874,6 @@ void Renderer::createSyncObjects()
 
 void Renderer::createRenderFinishedSemaphores()
 {
-    // Per-swapchain-image semaphore: avoids reusing a semaphore before the
-    // presentation engine finishes consuming it from a previous present.
-    // The count is tied to the image count, so these are rebuilt with the
-    // swapchain (see recreateSwapchain()).
     renderFinishedSemaphores.resize(swapchainImages.size());
     for (size_t i = 0; i < swapchainImages.size(); ++i) {
         renderFinishedSemaphores[i] = device.createSemaphore({});
@@ -778,94 +886,70 @@ void Renderer::requestResize()
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Draw frame
+// Draw
 // ───────────────────────────────────────────────────────────────────────────
-// draw() owns swapchain maintenance: a resize (or a suboptimal / out-of-date
-// present result) rebuilds the swapchain in place and skips the frame rather
-// than pushing the problem onto the caller. It returns false only when the
-// device is gone — i.e. waitForFences, acquire or present failed with a
-// result that is neither eSuccess, eSuboptimalKHR nor eErrorOutOfDateKHR
-// (typically eErrorDeviceLostKHR / eErrorSurfaceLostKHR), which no amount
-// of recreating local state can fix.
 
-bool Renderer::draw()
+bool Renderer::draw(const WaterSim& sim, const WaterPushConstants& push)
 {
-    // A resize was reported by the window layer before we touched the
-    // swapchain — rebuild first so the extent and drawable agree.
     if (framebufferResized) {
         recreateSwapchain();
-        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-        return true;
+        if (framebufferResized) {
+            return true;
+        }
     }
 
-    // Wait for the previous frame using this slot
-    vk::Result waitResult = device.waitForFences(
-        inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
-
-    if (waitResult != vk::Result::eSuccess) {
-        std::cerr << "[Ignis] waitForFences failed: "
-                  << vk::to_string(waitResult) << std::endl;
-        return false;   // device lost — no swapchain work will help
-    }
-
-    // Acquire next swapchain image
-    uint32_t imageIndex = 0;
-    vk::Result acquireResult = device.acquireNextImageKHR(
-        swapchain, UINT64_MAX,
-        imageAvailableSemaphores[currentFrame], nullptr, &imageIndex);
-
-    if (acquireResult == vk::Result::eErrorOutOfDateKHR) {
-        // Surface changed under us (resize, minimize, restore). The acquire
-        // did not signal the semaphore and never touched a fence, so it is
-        // safe to just rebuild and skip this frame.
-        recreateSwapchain();
-        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-        return true;
-    }
-    if (acquireResult != vk::Result::eSuccess &&
-        acquireResult != vk::Result::eSuboptimalKHR) {
-        std::cerr << "[Ignis] Failed to acquire swapchain image: "
-                  << vk::to_string(acquireResult) << std::endl;
-        currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    if (device.waitForFences(inFlightFences[currentFrame], VK_TRUE, UINT64_MAX) != vk::Result::eSuccess) {
         return false;
     }
 
-    // Suboptimal means the image is usable but the swapchain no longer
-    // matches the surface: present this frame, then rebuild.
-    const bool recreateAfterPresent =
-        (acquireResult == vk::Result::eSuboptimalKHR);
+    uint32_t imageIndex = 0;
+    vk::Result acquireResult = device.acquireNextImageKHR(
+        swapchain, UINT64_MAX,
+        imageAvailableSemaphores[currentFrame],
+        nullptr,
+        &imageIndex);
 
-    // Only reset the fence if we're about to submit work
+    if (acquireResult == vk::Result::eErrorOutOfDateKHR) {
+        recreateSwapchain();
+        return true;
+    }
+
+    bool recreateAfterPresent = false;
+    if (acquireResult == vk::Result::eSuboptimalKHR) {
+        recreateAfterPresent = true;
+    } else if (acquireResult != vk::Result::eSuccess) {
+        std::cerr << "[Ignis] Failed to acquire swapchain image: "
+                  << vk::to_string(acquireResult) << std::endl;
+        return false;
+    }
+
     device.resetFences(inFlightFences[currentFrame]);
 
-    // Record the command buffer for this frame's image. Re-recording every
-    // frame is what keeps it valid across a recreation: the recorded
-    // framebuffer / render pass handles are always the current ones.
-    commandBuffers[currentFrame].reset();
-    recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
+    // Upload current simulation state into this frame's staging buffer
+    sim.packRGBA16F(static_cast<uint16_t*>(fieldFrames[currentFrame].mapped));
 
-    // Submit
+    commandBuffers[currentFrame].reset();
+    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, push);
+
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    vk::SubmitInfo submitInfo(imageAvailableSemaphores[currentFrame], waitStage,
-                              commandBuffers[currentFrame],
-                              renderFinishedSemaphores[imageIndex]);   // per-image
+    vk::SubmitInfo submitInfo(
+        imageAvailableSemaphores[currentFrame],
+        waitStage,
+        commandBuffers[currentFrame],
+        renderFinishedSemaphores[imageIndex]);
 
     graphicsQueue.submit(submitInfo, inFlightFences[currentFrame]);
 
-    // Present
-    vk::PresentInfoKHR presentInfo(renderFinishedSemaphores[imageIndex],  // per-image
-                                    swapchain, imageIndex);
+    vk::PresentInfoKHR presentInfo(
+        renderFinishedSemaphores[imageIndex],
+        swapchain, imageIndex);
 
     vk::Result presentResult = presentQueue.presentKHR(&presentInfo);
 
-    // Advance unconditionally: a slot must never stay pinned to an image of
-    // a swapchain that is about to be destroyed.
     currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 
     if (presentResult == vk::Result::eErrorOutOfDateKHR ||
         presentResult == vk::Result::eSuboptimalKHR || recreateAfterPresent) {
-        // The swapchain is stale but the submission completed; rebuild and
-        // let the next draw() present into the new one.
         recreateSwapchain();
         return true;
     }
@@ -879,25 +963,19 @@ bool Renderer::draw()
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Swapchain recreation
+// Swapchain recreation & Cleanup
 // ───────────────────────────────────────────────────────────────────────────
 
 void Renderer::recreateSwapchain()
 {
-    // A minimized window reports a 0x0 pixel size. There is nothing valid to
-    // build, so leave the old swapchain alone and let draw() skip frames
-    // until the window comes back with a real extent.
     int pixelWidth  = 0;
     int pixelHeight = 0;
     SDL_GetWindowSizeInPixels(window, &pixelWidth, &pixelHeight);
     if (pixelWidth == 0 || pixelHeight == 0)
         return;
 
-    // Quiesce the device before tearing down anything it may still read.
     device.waitIdle();
 
-    // Everything below depends on the swapchain images, so it is destroyed
-    // and rebuilt in dependency order.
     for (auto fb : framebuffers)            device.destroyFramebuffer(fb);
     for (auto iv : swapchainImageViews)     device.destroyImageView(iv);
     device.destroyPipeline(graphicsPipeline);
@@ -909,8 +987,6 @@ void Renderer::recreateSwapchain()
     swapchainImageViews.clear();
     renderFinishedSemaphores.clear();
 
-    // Pass the retired swapchain as oldSwapchain so the driver can recycle
-    // its images, then destroy the handle once the new one exists.
     vk::SwapchainKHR oldSwapchain = swapchain;
     createSwapchain(static_cast<uint32_t>(pixelWidth),
                     static_cast<uint32_t>(pixelHeight),
@@ -926,13 +1002,9 @@ void Renderer::recreateSwapchain()
     framebufferResized = false;
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Cleanup helpers
-// ───────────────────────────────────────────────────────────────────────────
-
 void Renderer::cleanupSwapchain()
 {
-    for (auto fb : framebuffers)      device.destroyFramebuffer(fb);
+    for (auto fb : framebuffers)       device.destroyFramebuffer(fb);
     for (auto iv : swapchainImageViews) device.destroyImageView(iv);
     device.destroyPipeline(graphicsPipeline);
     device.destroyPipelineLayout(pipelineLayout);
@@ -945,6 +1017,18 @@ void Renderer::destroy()
     device.waitIdle();
 
     cleanupSwapchain();
+
+    for (auto& f : fieldFrames) {
+        if (f.imageView) device.destroyImageView(f.imageView);
+        if (f.image)     vmaDestroyImage(allocator, f.image, f.imageAlloc);
+        if (f.stagingBuffer) vmaDestroyBuffer(allocator, f.stagingBuffer, f.stagingAlloc);
+    }
+    fieldFrames.clear();
+
+    if (fieldSampler)        device.destroySampler(fieldSampler);
+    if (descriptorPool)      device.destroyDescriptorPool(descriptorPool);
+    if (descriptorSetLayout) device.destroyDescriptorSetLayout(descriptorSetLayout);
+    if (allocator)           vmaDestroyAllocator(allocator);
 
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
         device.destroySemaphore(imageAvailableSemaphores[i]);

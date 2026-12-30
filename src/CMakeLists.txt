@@ -1,6 +1,7 @@
 add_executable(ignis
     main.cpp
     renderer.cpp
+    water_sim.cpp
 )
 
 target_link_libraries(ignis PRIVATE

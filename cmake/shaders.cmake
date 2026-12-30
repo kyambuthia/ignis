@@ -46,6 +46,8 @@ endfunction()
 # --- Compile shaders ---
 add_shader(triangle.vert)
 add_shader(triangle.frag)
+add_shader(water.vert)
+add_shader(water.frag)
 
 # --- Aggregate target (defined once, even if this file is included twice) ---
 if(NOT TARGET shaders)
