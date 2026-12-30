@@ -275,6 +275,24 @@ void WaterSim::updateBoat(float dt, const PlayerInput& input)
 
     boatState.speed = std::hypot(boatState.vx, boatState.vy);
 
+    // 4-point hull buoyancy sampling for realistic heave, pitch, and roll
+    float rx = -fy;
+    float ry =  fx;
+    float hBow   = sampleSurface(boatState.x + fx * 0.024f, boatState.y + fy * 0.024f);
+    float hStern = sampleSurface(boatState.x - fx * 0.024f, boatState.y - fy * 0.024f);
+    float hStbd  = sampleSurface(boatState.x + rx * 0.012f, boatState.y + ry * 0.012f);
+    float hPort  = sampleSurface(boatState.x - rx * 0.012f, boatState.y - ry * 0.012f);
+
+    float targetHeave = 0.25f * (hBow + hStern + hStbd + hPort);
+    float targetPitch = std::clamp((hBow - hStern) * 9.0f + (input.forward ? 0.07f : (input.backward ? -0.05f : 0.0f)), -0.45f, 0.45f);
+    float turnLean    = ((input.left ? -1.0f : 0.0f) + (input.right ? 1.0f : 0.0f)) * std::clamp(boatState.speed * 1.4f, 0.0f, 0.28f);
+    float targetRoll  = std::clamp((hPort - hStbd) * 9.0f + turnLean, -0.50f, 0.50f);
+
+    float blend = 1.0f - std::exp(-10.0f * dt);
+    boatState.heave += (targetHeave - boatState.heave) * blend;
+    boatState.pitch += (targetPitch - boatState.pitch) * blend;
+    boatState.roll  += (targetRoll  - boatState.roll)  * blend;
+
     // Inject bow wave + wake behind boat
     if (boatState.speed > 0.015f) {
         float wakeStrength = std::clamp(boatState.speed * 0.28f, 0.01f, 0.08f);

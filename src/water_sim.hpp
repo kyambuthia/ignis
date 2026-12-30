@@ -10,6 +10,9 @@ struct BoatState {
     float vy = 0.0f;
     float angle = 0.0f;   // radians, 0 = +X
     float speed = 0.0f;
+    float heave = 0.44f;
+    float pitch = 0.0f;
+    float roll  = 0.0f;
 };
 
 struct PlayerInput {
@@ -53,6 +56,7 @@ public:
     void packRGBA16F(uint16_t* dst) const;
 
     const BoatState& boat() const { return boatState; }
+    float sampleSurface(float u, float v) const;
     float buoyX() const { return buoyPosX; }
     float buoyY() const { return buoyPosY; }
     int   score() const { return playerScore; }
@@ -68,7 +72,6 @@ private:
     void stepShallowWater(float dt);
     void updateBoat(float dt, const PlayerInput& input);
     void spawnBuoy();
-    float sampleSurface(float u, float v) const;
     float sampleDepth(float u, float v) const;
     float sampleTerrain(float u, float v) const;
 
