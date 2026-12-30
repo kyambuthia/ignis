@@ -568,6 +568,20 @@ void Renderer::createFieldResources()
             vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
         f.imageView = device.createImageView(viewInfo);
         f.layoutInitialized = false;
+
+        VkBufferCreateInfo pBufInfo{};
+        pBufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        pBufInfo.size  = 512 * sizeof(ParticleVertex);
+        pBufInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        VmaAllocationCreateInfo pAllocInfo{};
+        pAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+        pAllocInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VkBuffer rawPBuf = VK_NULL_HANDLE;
+        VmaAllocationInfo pMapped{};
+        if (vmaCreateBuffer(allocator, &pBufInfo, &pAllocInfo, &rawPBuf, &f.particleAlloc, &pMapped) != VK_SUCCESS)
+            throw std::runtime_error("Failed to create particle buffer.");
+        f.particleBuffer = vk::Buffer(rawPBuf);
+        f.particleMapped = pMapped.pMappedData;
     }
 
     vk::SamplerCreateInfo samplerInfo(
@@ -910,7 +924,98 @@ void Renderer::createGraphicsPipelines()
         device.destroyShaderModule(fragMod);
     }
 
-    std::cout << "[Ignis] 3D water & mesh pipelines created." << std::endl;
+
+    // 3. Procedural Sky Dome pipeline (depth test/write disabled, drawn first)
+    {
+        auto vertCode = readShaderFile("sky.vert.spv");
+        auto fragCode = readShaderFile("sky.frag.spv");
+        vk::ShaderModule vertMod = createShaderModule(vertCode);
+        vk::ShaderModule fragMod = createShaderModule(fragCode);
+
+        vk::PipelineShaderStageCreateInfo stages[] = {
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertMod, "main"),
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragMod, "main"),
+        };
+
+        vk::PipelineVertexInputStateCreateInfo emptyInput;
+        vk::PipelineDepthStencilStateCreateInfo noDepth(
+            {}, VK_FALSE, VK_FALSE, vk::CompareOp::eAlways, VK_FALSE, VK_FALSE);
+
+        vk::PushConstantRange pushRange(
+            vk::ShaderStageFlagBits::eFragment, 0, sizeof(SkyPushConstants));
+
+        skyPipelineLayout = device.createPipelineLayout(
+            vk::PipelineLayoutCreateInfo({}, {}, pushRange));
+
+        vk::GraphicsPipelineCreateInfo info(
+            {}, 2, stages, &emptyInput, &inputAssembly, nullptr,
+            &viewportState, &rasterizer, &multisample, &noDepth,
+            &colorBlend, &dynamicState, skyPipelineLayout, renderPass, 0);
+
+        auto res = device.createGraphicsPipeline(nullptr, info);
+        if (res.result != vk::Result::eSuccess)
+            throw std::runtime_error("Failed to create sky pipeline.");
+        skyPipeline = res.value;
+
+        device.destroyShaderModule(vertMod);
+        device.destroyShaderModule(fragMod);
+    }
+
+    // 4. 3D Spray Particle pipeline (instanced alpha-blended billboards)
+    {
+        auto vertCode = readShaderFile("particle.vert.spv");
+        auto fragCode = readShaderFile("particle.frag.spv");
+        vk::ShaderModule vertMod = createShaderModule(vertCode);
+        vk::ShaderModule fragMod = createShaderModule(fragCode);
+
+        vk::PipelineShaderStageCreateInfo stages[] = {
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eVertex,   vertMod, "main"),
+            vk::PipelineShaderStageCreateInfo({}, vk::ShaderStageFlagBits::eFragment, fragMod, "main"),
+        };
+
+        vk::VertexInputBindingDescription binding(
+            0, sizeof(ParticleVertex), vk::VertexInputRate::eInstance);
+
+        vk::VertexInputAttributeDescription attrs[] = {
+            vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(ParticleVertex, pos)),
+            vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32Sfloat,          offsetof(ParticleVertex, size)),
+            vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32Sfloat,          offsetof(ParticleVertex, alpha)),
+        };
+
+        vk::PipelineVertexInputStateCreateInfo pInput({}, binding, attrs);
+        vk::PipelineDepthStencilStateCreateInfo pDepth(
+            {}, VK_TRUE, VK_FALSE, vk::CompareOp::eLess, VK_FALSE, VK_FALSE);
+
+        vk::PipelineColorBlendAttachmentState alphaBlend(
+            VK_TRUE,
+            vk::BlendFactor::eSrcAlpha, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
+            vk::BlendFactor::eOne, vk::BlendFactor::eOneMinusSrcAlpha, vk::BlendOp::eAdd,
+            vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+            vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+        vk::PipelineColorBlendStateCreateInfo pBlend(
+            {}, VK_FALSE, vk::LogicOp::eCopy, alphaBlend);
+
+        vk::PushConstantRange pushRange(
+            vk::ShaderStageFlagBits::eVertex, 0, sizeof(ParticlePushConstants));
+
+        particlePipelineLayout = device.createPipelineLayout(
+            vk::PipelineLayoutCreateInfo({}, {}, pushRange));
+
+        vk::GraphicsPipelineCreateInfo info(
+            {}, 2, stages, &pInput, &inputAssembly, nullptr,
+            &viewportState, &rasterizer, &multisample, &pDepth,
+            &pBlend, &dynamicState, particlePipelineLayout, renderPass, 0);
+
+        auto res = device.createGraphicsPipeline(nullptr, info);
+        if (res.result != vk::Result::eSuccess)
+            throw std::runtime_error("Failed to create particle pipeline.");
+        particlePipeline = res.value;
+
+        device.destroyShaderModule(vertMod);
+        device.destroyShaderModule(fragMod);
+    }
+
+    std::cout << "[Ignis] 3D sky, water, mesh & particle pipelines created." << std::endl;
 }
 
 void Renderer::createFramebuffers()
@@ -952,7 +1057,10 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
                                      const Mat4& boatModel,
                                      const Mat4& buoyModel,
                                      const Mat4& bargeModel,
-                                     const Mat4& gantryModel)
+                                     const Mat4& gantryModel,
+                                     const Vec3& camRight,
+                                     const Vec3& camUp,
+                                     uint32_t particleCount)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -1026,6 +1134,16 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
     cmd.setViewport(0, viewport);
     cmd.setScissor(0, vk::Rect2D({0, 0}, swapchainExtent));
 
+    // 0. Draw Procedural Sky Dome
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, skyPipeline);
+    SkyPushConstants skyPush{Mat4::inverse(waterPush.viewProj)};
+    cmd.pushConstants(
+        skyPipelineLayout,
+        vk::ShaderStageFlagBits::eFragment,
+        0,
+        vk::ArrayProxy<const SkyPushConstants>(skyPush));
+    cmd.draw(3, 1, 0, 0);
+
     // 1. Draw 3D displaced water & terrain grid
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, waterPipeline);
     cmd.bindDescriptorSets(
@@ -1062,6 +1180,23 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
     drawGpuMesh(bargeMesh, bargeModel);
     drawGpuMesh(gantryMesh, gantryModel);
 
+    // 3. Draw 3D Spray & Splash Particles
+    if (particleCount > 0) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, particlePipeline);
+        ParticlePushConstants pp{};
+        pp.viewProj = waterPush.viewProj;
+        pp.camRight[0] = camRight.x; pp.camRight[1] = camRight.y; pp.camRight[2] = camRight.z;
+        pp.camUp[0]    = camUp.x;    pp.camUp[1]    = camUp.y;    pp.camUp[2]    = camUp.z;
+        cmd.pushConstants(
+            particlePipelineLayout,
+            vk::ShaderStageFlagBits::eVertex,
+            0,
+            vk::ArrayProxy<const ParticlePushConstants>(pp));
+        vk::DeviceSize pOff = 0;
+        cmd.bindVertexBuffers(0, ff.particleBuffer, pOff);
+        cmd.draw(6, particleCount, 0, 0);
+    }
+
     cmd.endRenderPass();
     cmd.end();
 }
@@ -1097,8 +1232,10 @@ bool Renderer::draw(const WaterSim& sim,
                     const WaterPushConstants& waterPush,
                     const Mat4& boatModel,
                     const Mat4& buoyModel,
-                                     const Mat4& bargeModel,
-                                     const Mat4& gantryModel)
+                    const Mat4& bargeModel,
+                    const Mat4& gantryModel,
+                    const Vec3& camRight,
+                    const Vec3& camUp)
 {
     if (framebufferResized) {
         recreateSwapchain();
@@ -1136,8 +1273,21 @@ bool Renderer::draw(const WaterSim& sim,
 
     sim.packRGBA16F(static_cast<uint16_t*>(fieldFrames[currentFrame].mapped));
 
+    const auto& pts = sim.particles();
+    uint32_t particleCount = static_cast<uint32_t>(std::min<size_t>(pts.size(), 512));
+    if (particleCount > 0) {
+        auto* dst = static_cast<ParticleVertex*>(fieldFrames[currentFrame].particleMapped);
+        for (uint32_t i = 0; i < particleCount; ++i) {
+            dst[i].pos[0] = pts[i].x;
+            dst[i].pos[1] = pts[i].y;
+            dst[i].pos[2] = pts[i].z;
+            dst[i].size   = pts[i].size;
+            dst[i].alpha  = std::clamp(pts[i].life / pts[i].maxLife, 0.0f, 1.0f) * 0.85f;
+        }
+    }
+
     commandBuffers[currentFrame].reset();
-    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel, bargeModel, gantryModel);
+    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel, bargeModel, gantryModel, camRight, camUp, particleCount);
 
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     vk::SubmitInfo submitInfo(
@@ -1192,6 +1342,10 @@ void Renderer::recreateSwapchain()
     device.destroyPipelineLayout(waterPipelineLayout);
     device.destroyPipeline(meshPipeline);
     device.destroyPipelineLayout(meshPipelineLayout);
+    device.destroyPipeline(skyPipeline);
+    device.destroyPipelineLayout(skyPipelineLayout);
+    device.destroyPipeline(particlePipeline);
+    device.destroyPipelineLayout(particlePipelineLayout);
     device.destroyRenderPass(renderPass);
     for (auto sem : renderFinishedSemaphores) device.destroySemaphore(sem);
 
@@ -1225,6 +1379,10 @@ void Renderer::cleanupSwapchain()
     device.destroyPipelineLayout(waterPipelineLayout);
     device.destroyPipeline(meshPipeline);
     device.destroyPipelineLayout(meshPipelineLayout);
+    device.destroyPipeline(skyPipeline);
+    device.destroyPipelineLayout(skyPipelineLayout);
+    device.destroyPipeline(particlePipeline);
+    device.destroyPipelineLayout(particlePipelineLayout);
     device.destroyRenderPass(renderPass);
     device.destroySwapchainKHR(swapchain);
 }
@@ -1245,7 +1403,8 @@ void Renderer::destroy()
     for (auto& f : fieldFrames) {
         if (f.imageView)     device.destroyImageView(f.imageView);
         if (f.image)         vmaDestroyImage(allocator, f.image, f.imageAlloc);
-        if (f.stagingBuffer) vmaDestroyBuffer(allocator, f.stagingBuffer, f.stagingAlloc);
+        if (f.stagingBuffer)  vmaDestroyBuffer(allocator, f.stagingBuffer, f.stagingAlloc);
+        if (f.particleBuffer) vmaDestroyBuffer(allocator, f.particleBuffer, f.particleAlloc);
     }
     fieldFrames.clear();
 

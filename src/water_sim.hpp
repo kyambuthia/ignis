@@ -14,6 +14,13 @@ struct BargeState {
     float roll  = 0.0f;
 };
 
+struct SprayParticle {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float life = 0.0f, maxLife = 0.5f;
+    float size = 0.012f;
+};
+
 struct BoatState {
     float x = 0.25f;      // normalized [0, 1]
     float y = 0.50f;      // normalized [0, 1]
@@ -72,6 +79,11 @@ public:
     float buoyX() const { return buoyPosX; }
     float buoyY() const { return buoyPosY; }
     int   score() const { return playerScore; }
+    int   laps() const { return lapCount; }
+    float gantryX() const { return gantryPosX; }
+    float gantryY() const { return gantryPosY; }
+    const std::vector<SprayParticle>& particles() const { return sprayParticles; }
+    void  emitSprayBurst(float u, float v, float height, int count, float speed);
 
 private:
     struct Cell {
@@ -83,6 +95,7 @@ private:
 
     void stepShallowWater(float dt);
     void updateBoat(float dt, const PlayerInput& input);
+    void updateParticles(float dt);
     void spawnBuoy();
     float sampleDepth(float u, float v) const;
     float sampleTerrain(float u, float v) const;
@@ -93,6 +106,11 @@ private:
     float buoyPosX = 0.72f;
     float buoyPosY = 0.50f;
     int   playerScore = 0;
+    int   lapCount = 0;
+    float gantryPosX = 0.30f;
+    float gantryPosY = 0.45f;
+    bool  wasLeftOfGantry = true;
+    std::vector<SprayParticle> sprayParticles;
     int   currentPreset = 0;
     bool  rainEnabled = false;
     float rainAccum = 0.0f;

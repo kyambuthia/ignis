@@ -19,6 +19,22 @@ struct WaterPushConstants {
     float params[4];     // x = time, y = gridW, z = gridH, w = heightScale
 };
 
+struct SkyPushConstants {
+    Mat4 invViewProj;
+};
+
+struct ParticlePushConstants {
+    Mat4  viewProj;
+    float camRight[4];
+    float camUp[4];
+};
+
+struct ParticleVertex {
+    float pos[3];
+    float size;
+    float alpha;
+};
+
 struct MeshPushConstants {
     Mat4 viewProj;
     Mat4 model;
@@ -48,7 +64,9 @@ public:
               const Mat4& boatModel,
               const Mat4& buoyModel,
               const Mat4& bargeModel,
-              const Mat4& gantryModel);
+              const Mat4& gantryModel,
+              const Vec3& camRight,
+              const Vec3& camUp);
     void destroy();
 
     void requestResize();
@@ -62,6 +80,9 @@ private:
         VmaAllocation imageAlloc = nullptr;
         vk::ImageView imageView;
         bool          layoutInitialized = false;
+        vk::Buffer    particleBuffer;
+        VmaAllocation particleAlloc = nullptr;
+        void*         particleMapped = nullptr;
     };
 
     struct GpuMesh {
@@ -111,8 +132,11 @@ private:
                                                  const WaterPushConstants& waterPush,
                                                  const Mat4& boatModel,
                                                  const Mat4& buoyModel,
-              const Mat4& bargeModel,
-              const Mat4& gantryModel);
+                                                 const Mat4& bargeModel,
+                                                 const Mat4& gantryModel,
+                                                 const Vec3& camRight,
+                                                 const Vec3& camUp,
+                                                 uint32_t particleCount);
     void                     cleanupSwapchain();
     void                     recreateSwapchain();
 
@@ -169,6 +193,10 @@ private:
     vk::Pipeline                   waterPipeline;
     vk::PipelineLayout             meshPipelineLayout;
     vk::Pipeline                   meshPipeline;
+    vk::PipelineLayout             skyPipelineLayout;
+    vk::Pipeline                   skyPipeline;
+    vk::PipelineLayout             particlePipelineLayout;
+    vk::Pipeline                   particlePipeline;
     std::vector<vk::Framebuffer>   framebuffers;
 
     // commands

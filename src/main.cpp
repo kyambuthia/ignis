@@ -86,6 +86,7 @@ int main()
     float prevCursorU = -1.0f;
     float prevCursorV = -1.0f;
     int cameraMode = 0; // 0 = 3D Overview, 1 = 3D Chase Cam, 2 = Top-Down
+    float overviewYaw = 0.0f;
 
     Vec3 chaseEye{0.0f, 1.0f, 1.0f};
     Vec3 chaseTarget{0.0f, 0.2f, 0.0f};
@@ -112,6 +113,7 @@ int main()
                         break;
                     case SDLK_SPACE:
                         sim.applySplash(sim.boat().x, sim.boat().y, 0.055f, -0.18f);
+                        sim.emitSprayBurst(sim.boat().x, sim.boat().y, sim.boat().heave, 36, 0.55f);
                         break;
                     case SDLK_R:
                         sim.toggleRain();
@@ -162,9 +164,12 @@ int main()
         Vec3 boatWorld = uvToWorld(b.x, b.y, b.heave);
 
         Vec3 camEye, camTarget, camUp{0.0f, 1.0f, 0.0f};
+        if (keys[SDL_SCANCODE_Q]) overviewYaw -= 1.25f * dt;
+        if (keys[SDL_SCANCODE_E]) overviewYaw += 1.25f * dt;
+
         if (cameraMode == 0) {
-            // 3D Overview
-            camEye    = {0.0f, 1.72f, 1.72f};
+            // 3D Overview (orbitable with Q/E)
+            camEye    = {1.72f * std::sin(overviewYaw), 1.68f, 1.72f * std::cos(overviewYaw)};
             camTarget = {0.0f, 0.14f, 0.04f};
         } else if (cameraMode == 1) {
             // 3D Chase Cam behind boat
@@ -254,8 +259,8 @@ int main()
         bargeModel = Mat4::mul(bargeModel, Mat4::scale(0.068f));
 
         // F1 Overhead Gantry Arch positioned across the main channel
-        float gx = (sim.presetIndex() == 1) ? 0.28f : 0.30f;
-        float gy = (sim.presetIndex() == 1) ? 0.50f : 0.45f;
+        float gx = sim.gantryX();
+        float gy = sim.gantryY();
         Vec3 gantryWorld = uvToWorld(gx, gy, kWaterPlaneY / kHeightScale);
         Mat4 gantryModel = Mat4::translate(gantryWorld);
         gantryModel = Mat4::mul(gantryModel, Mat4::rotateY(0.28f));
@@ -278,12 +283,15 @@ int main()
             char title[256];
             std::snprintf(
                 title, sizeof(title),
-                "Ignis 3D | Score: %d | Map: %s | Cam (V): %s | Rain (R): %s | WASD: Boat | LMB: Splash | RMB: Sand | Shift+LMB: Carve",
-                sim.score(), sim.presetName(), camNames[cameraMode], sim.isRainEnabled() ? "ON" : "OFF");
+                "Ignis 3D | Score: %d | Laps: %d | Map: %s | Cam (V): %s | Q/E: Orbit | Rain (R): %s | WASD: Boat | Space: Splash",
+                sim.score(), sim.laps(), sim.presetName(), camNames[cameraMode], sim.isRainEnabled() ? "ON" : "OFF");
             SDL_SetWindowTitle(window, title);
         }
 
-        if (!renderer.draw(sim, waterPush, boatModel, buoyModel, bargeModel, gantryModel)) {
+        Vec3 fwd = normalize(camTarget - camEye);
+        Vec3 camRight = normalize(cross(fwd, camUp));
+        Vec3 camTrueUp = cross(camRight, fwd);
+        if (!renderer.draw(sim, waterPush, boatModel, buoyModel, bargeModel, gantryModel, camRight, camTrueUp)) {
             std::cerr << "[Ignis] Renderer stopped: unrecoverable draw failure." << std::endl;
             running = false;
         }

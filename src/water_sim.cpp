@@ -7,6 +7,7 @@
 namespace {
 
 constexpr float kSeaLevel = 0.44f;
+constexpr float kHeightScale = 0.45f;
 
 uint16_t floatToHalf(float value)
 {
@@ -57,6 +58,8 @@ void WaterSim::loadPreset(int presetIndex)
 {
     currentPreset = ((presetIndex % 3) + 3) % 3;
     std::fill(grid.begin(), grid.end(), Cell{});
+    sprayParticles.clear();
+    lapCount = 0;
 
     auto addGaussianIsland = [&](float cx, float cy, float rx, float ry, float height) {
         for (uint32_t y = 0; y < GRID_H; ++y) {
@@ -91,6 +94,7 @@ void WaterSim::loadPreset(int presetIndex)
         }
         boatState = {0.16f, 0.45f, 0.0f, 0.0f, 0.0f, 0.0f};
         bargeState = {0.76f, 0.24f, 0.76f, 0.24f, -0.35f, kSeaLevel, 0.0f, 0.0f};
+        gantryPosX = 0.30f; gantryPosY = 0.45f; wasLeftOfGantry = true;
     } else if (currentPreset == 1) {
         // Dam & Valley: elevated reservoir on left held back by a sand dam
         for (uint32_t y = 0; y < GRID_H; ++y) {
@@ -120,6 +124,7 @@ void WaterSim::loadPreset(int presetIndex)
         }
         boatState = {0.22f, 0.50f, 0.0f, 0.0f, 0.0f, 0.0f};
         bargeState = {0.72f, 0.28f, 0.72f, 0.28f, -0.20f, 0.25f, 0.0f, 0.0f};
+        gantryPosX = 0.28f; gantryPosY = 0.50f; wasLeftOfGantry = true;
     } else {
         // Open Ocean with a small central atoll
         addGaussianIsland(0.52f, 0.50f, 0.08f, 0.10f, 0.68f);
@@ -128,6 +133,7 @@ void WaterSim::loadPreset(int presetIndex)
         }
         boatState = {0.20f, 0.50f, 0.0f, 0.0f, 0.0f, 0.0f};
         bargeState = {0.76f, 0.26f, 0.76f, 0.26f, -0.30f, kSeaLevel, 0.0f, 0.0f};
+        gantryPosX = 0.34f; gantryPosY = 0.50f; wasLeftOfGantry = true;
     }
 
     spawnBuoy();
@@ -155,6 +161,7 @@ void WaterSim::step(float dt, const PlayerInput& input)
     }
 
     updateBoat(dt, input);
+    updateParticles(dt);
 }
 
 void WaterSim::stepShallowWater(float dt)
@@ -351,11 +358,46 @@ void WaterSim::updateBoat(float dt, const PlayerInput& input)
         }
     }
 
+    // Emit continuous bow & stern spray when moving
+    if (boatState.speed > 0.045f && sprayParticles.size() < 480) {
+        int emitCount = (boatState.speed > 0.14f) ? 3 : 1;
+        for (int i = 0; i < emitCount; ++i) {
+            float side = (nextRand01() > 0.5f) ? 1.0f : -1.0f;
+            float u = boatState.x - fx * 0.022f + (-fy) * side * 0.008f;
+            float v = boatState.y - fy * 0.022f + ( fx) * side * 0.008f;
+            float wx = (u - 0.5f) * 2.6666667f;
+            float wz = (v - 0.5f) * 2.0f;
+            float wy = boatState.heave * kHeightScale + 0.01f;
+            float spd = 0.16f + boatState.speed * 0.9f;
+            SprayParticle sp;
+            sp.x = wx; sp.y = wy; sp.z = wz;
+            sp.vx = (-fx * 0.6f + (-fy) * side * 0.5f + (nextRand01() - 0.5f) * 0.4f) * spd;
+            sp.vy = (0.35f + nextRand01() * 0.45f) * spd;
+            sp.vz = (-fy * 0.6f + ( fx) * side * 0.5f + (nextRand01() - 0.5f) * 0.4f) * spd;
+            sp.maxLife = 0.35f + nextRand01() * 0.25f;
+            sp.life = sp.maxLife;
+            sp.size = 0.008f + nextRand01() * 0.007f;
+            sprayParticles.push_back(sp);
+        }
+    }
+
+    // Check F1 gantry gate crossing
+    bool nowLeft = (boatState.x < gantryPosX);
+    if (nowLeft != wasLeftOfGantry) {
+        wasLeftOfGantry = nowLeft;
+        if (std::abs(boatState.y - gantryPosY) < 0.15f) {
+            ++lapCount;
+            emitSprayBurst(gantryPosX, gantryPosY - 0.12f, kSeaLevel, 18, 0.38f);
+            emitSprayBurst(gantryPosX, gantryPosY + 0.12f, kSeaLevel, 18, 0.38f);
+        }
+    }
+
     // Check buoy collection
     float bdx = (boatState.x - buoyPosX) * (static_cast<float>(GRID_W) / GRID_H);
     float bdy = (boatState.y - buoyPosY);
     if (bdx * bdx + bdy * bdy < 0.036f * 0.036f) {
         ++playerScore;
+        emitSprayBurst(buoyPosX, buoyPosY, sampleSurface(buoyPosX, buoyPosY), 28, 0.45f);
         applySplash(buoyPosX, buoyPosY, 0.045f, -0.14f);
         spawnBuoy();
     }
@@ -482,4 +524,45 @@ void WaterSim::packRGBA16F(uint16_t* dst) const
         dst[i * 4 + 2] = floatToHalf(c.foam);
         dst[i * 4 + 3] = floatToHalf(c.depth);
     }
+}
+
+void WaterSim::emitSprayBurst(float u, float v, float height, int count, float speed)
+{
+    float wx = (u - 0.5f) * 2.6666667f;
+    float wz = (v - 0.5f) * 2.0f;
+    float wy = height * kHeightScale + 0.012f;
+
+    for (int i = 0; i < count && sprayParticles.size() < 512; ++i) {
+        float ang = nextRand01() * 6.2831853f;
+        float rad = 0.35f + nextRand01() * 0.65f;
+        SprayParticle sp;
+        sp.x = wx; sp.y = wy; sp.z = wz;
+        sp.vx = std::cos(ang) * rad * speed;
+        sp.vy = (0.65f + nextRand01() * 0.85f) * speed;
+        sp.vz = std::sin(ang) * rad * speed;
+        sp.maxLife = 0.40f + nextRand01() * 0.35f;
+        sp.life = sp.maxLife;
+        sp.size = 0.010f + nextRand01() * 0.010f;
+        sprayParticles.push_back(sp);
+    }
+}
+
+void WaterSim::updateParticles(float dt)
+{
+    constexpr float kGravity = -1.75f;
+    size_t writeIdx = 0;
+    for (size_t i = 0; i < sprayParticles.size(); ++i) {
+        SprayParticle& sp = sprayParticles[i];
+        sp.life -= dt;
+        if (sp.life <= 0.0f) continue;
+
+        sp.vy += kGravity * dt;
+        sp.x  += sp.vx * dt;
+        sp.y  += sp.vy * dt;
+        sp.z  += sp.vz * dt;
+
+        if (sp.y < 0.0f) continue;
+        sprayParticles[writeIdx++] = sp;
+    }
+    sprayParticles.resize(writeIdx);
 }
