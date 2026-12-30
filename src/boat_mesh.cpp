@@ -11,10 +11,29 @@ void addQuad(MeshData& m,
 {
     Vec3 n = normalize(cross(b - a, c - a));
     uint32_t base = static_cast<uint32_t>(m.vertices.size());
-    m.vertices.push_back({{a.x, a.y, a.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
-    m.vertices.push_back({{b.x, b.y, b.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
-    m.vertices.push_back({{c.x, c.y, c.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
-    m.vertices.push_back({{d.x, d.y, d.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
+    m.vertices.push_back({{a.x, a.y, a.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.vertices.push_back({{b.x, b.y, b.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.vertices.push_back({{c.x, c.y, c.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.vertices.push_back({{d.x, d.y, d.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.indices.push_back(base + 0);
+    m.indices.push_back(base + 1);
+    m.indices.push_back(base + 2);
+    m.indices.push_back(base + 0);
+    m.indices.push_back(base + 2);
+    m.indices.push_back(base + 3);
+}
+
+
+void addTexturedQuad(MeshData& m,
+                     const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d,
+                     float u0, float v0, float u1, float v1)
+{
+    Vec3 n = normalize(cross(b - a, c - a));
+    uint32_t base = static_cast<uint32_t>(m.vertices.size());
+    m.vertices.push_back({{a.x, a.y, a.z}, {n.x, n.y, n.z}, {1.0f, 1.0f, 1.0f}, {u0, v1}});
+    m.vertices.push_back({{b.x, b.y, b.z}, {n.x, n.y, n.z}, {1.0f, 1.0f, 1.0f}, {u1, v1}});
+    m.vertices.push_back({{c.x, c.y, c.z}, {n.x, n.y, n.z}, {1.0f, 1.0f, 1.0f}, {u1, v0}});
+    m.vertices.push_back({{d.x, d.y, d.z}, {n.x, n.y, n.z}, {1.0f, 1.0f, 1.0f}, {u0, v0}});
     m.indices.push_back(base + 0);
     m.indices.push_back(base + 1);
     m.indices.push_back(base + 2);
@@ -29,9 +48,9 @@ void addTri(MeshData& m,
 {
     Vec3 n = normalize(cross(b - a, c - a));
     uint32_t base = static_cast<uint32_t>(m.vertices.size());
-    m.vertices.push_back({{a.x, a.y, a.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
-    m.vertices.push_back({{b.x, b.y, b.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
-    m.vertices.push_back({{c.x, c.y, c.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}});
+    m.vertices.push_back({{a.x, a.y, a.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.vertices.push_back({{b.x, b.y, b.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
+    m.vertices.push_back({{c.x, c.y, c.z}, {n.x, n.y, n.z}, {col.x, col.y, col.z}, {-1.0f, -1.0f}});
     m.indices.push_back(base + 0);
     m.indices.push_back(base + 1);
     m.indices.push_back(base + 2);
@@ -192,42 +211,90 @@ MeshData buildBuoyMesh()
 MeshData buildBargeMesh()
 {
     MeshData m;
-    const Vec3 pontoonDark {0.22f, 0.26f, 0.32f};
-    const Vec3 deckSteel   {0.48f, 0.52f, 0.56f};
-    const Vec3 hazardOrange{0.96f, 0.48f, 0.10f};
-    const Vec3 frameDark   {0.14f, 0.16f, 0.20f};
-    const Vec3 boardWhite  {0.96f, 0.97f, 0.98f};
-    const Vec3 accentBlue  {0.10f, 0.46f, 0.86f};
-    const Vec3 accentGold  {1.00f, 0.80f, 0.18f};
+    const Vec3 pontoonDark {0.18f, 0.21f, 0.26f};
+    const Vec3 deckSteel   {0.46f, 0.50f, 0.55f};
+    const Vec3 f1Red       {0.88f, 0.10f, 0.10f};
+    const Vec3 f1White     {0.95f, 0.96f, 0.97f};
+    const Vec3 frameDark   {0.12f, 0.14f, 0.18f};
     const Vec3 lampGlow    {1.00f, 0.96f, 0.78f};
 
     // Twin pontoons + main barge deck
-    addBox(m, {0.0f, -0.06f, -0.52f}, {1.35f, 0.14f, 0.22f}, pontoonDark);
-    addBox(m, {0.0f, -0.06f,  0.52f}, {1.35f, 0.14f, 0.22f}, pontoonDark);
-    addBox(m, {0.0f,  0.10f,  0.00f}, {1.40f, 0.06f, 0.76f}, deckSteel);
+    addBox(m, {0.0f, -0.06f, -0.58f}, {1.80f, 0.14f, 0.24f}, pontoonDark);
+    addBox(m, {0.0f, -0.06f,  0.58f}, {1.80f, 0.14f, 0.24f}, pontoonDark);
+    addBox(m, {0.0f,  0.10f,  0.00f}, {1.85f, 0.06f, 0.84f}, deckSteel);
 
-    // Corner safety bumpers
-    addBox(m, {-1.34f, 0.16f, -0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
-    addBox(m, { 1.34f, 0.16f, -0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
-    addBox(m, {-1.34f, 0.16f,  0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
-    addBox(m, { 1.34f, 0.16f,  0.70f}, {0.09f, 0.08f, 0.09f}, hazardOrange);
+    // F1 red-and-white kerb bumpers
+    for (int i = -2; i <= 2; ++i) {
+        Vec3 c = (i % 2 == 0) ? f1Red : f1White;
+        addBox(m, {static_cast<float>(i) * 0.65f, 0.18f,  0.80f}, {0.30f, 0.06f, 0.06f}, c);
+        addBox(m, {static_cast<float>(i) * 0.65f, 0.18f, -0.80f}, {0.30f, 0.06f, 0.06f}, c);
+    }
 
     // Twin steel support pylons
-    addBox(m, {-0.68f, 0.72f, 0.0f}, {0.07f, 0.60f, 0.07f}, frameDark);
-    addBox(m, { 0.68f, 0.72f, 0.0f}, {0.07f, 0.60f, 0.07f}, frameDark);
+    addBox(m, {-1.05f, 0.85f, 0.0f}, {0.08f, 0.72f, 0.08f}, frameDark);
+    addBox(m, { 1.05f, 0.85f, 0.0f}, {0.08f, 0.72f, 0.08f}, frameDark);
 
-    // Billboard frame + double-sided ad panel
-    addBox(m, {0.0f, 1.05f, 0.0f}, {1.28f, 0.56f, 0.06f}, frameDark);
-    addBox(m, {0.0f, 1.05f, 0.0f}, {1.18f, 0.46f, 0.075f}, boardWhite);
+    // Large double-sided F1 billboard frame (tilted slightly upward for readability)
+    addBox(m, {0.0f, 1.28f, 0.0f}, {1.76f, 0.72f, 0.06f}, frameDark);
+    // Front (+Z) and Back (-Z) UV-mapped "APEX MARINE" banner (bottom half of atlas: v in [0.5, 1.0])
+    addTexturedQuad(m,
+        {-1.68f, 0.62f,  0.065f},
+        { 1.68f, 0.62f,  0.065f},
+        { 1.68f, 1.94f,  0.065f},
+        {-1.68f, 1.94f,  0.065f},
+        0.0f, 0.50f, 1.0f, 1.00f);
+    addTexturedQuad(m,
+        { 1.68f, 0.62f, -0.065f},
+        {-1.68f, 0.62f, -0.065f},
+        {-1.68f, 1.94f, -0.065f},
+        { 1.68f, 1.94f, -0.065f},
+        0.0f, 0.50f, 1.0f, 1.00f);
 
-    // Crisp geometric brand banner bars on both faces (+Z and -Z)
-    addBox(m, {-0.38f, 1.05f, 0.0f}, {0.26f, 0.30f, 0.085f}, accentBlue);
-    addBox(m, { 0.30f, 1.15f, 0.0f}, {0.34f, 0.09f, 0.085f}, hazardOrange);
-    addBox(m, { 0.24f, 0.96f, 0.0f}, {0.28f, 0.06f, 0.085f}, accentGold);
+    // Top floodlights
+    addBox(m, {-0.95f, 2.04f, 0.0f}, {0.18f, 0.04f, 0.14f}, lampGlow);
+    addBox(m, { 0.95f, 2.04f, 0.0f}, {0.18f, 0.04f, 0.14f}, lampGlow);
 
-    // Top floodlight bar
-    addBox(m, {-0.65f, 1.66f, 0.0f}, {0.16f, 0.04f, 0.12f}, lampGlow);
-    addBox(m, { 0.65f, 1.66f, 0.0f}, {0.16f, 0.04f, 0.12f}, lampGlow);
+    return m;
+}
+
+MeshData buildGantryMesh()
+{
+    MeshData m;
+    const Vec3 frameDark {0.14f, 0.16f, 0.20f};
+    const Vec3 f1Red     {0.88f, 0.10f, 0.10f};
+    const Vec3 f1White   {0.95f, 0.96f, 0.97f};
+    const Vec3 lampGlow  {1.00f, 0.96f, 0.78f};
+
+    // Left & Right F1-kerb pylons straddling a wide water channel (z = -2.4 and +2.4)
+    for (float side : {-2.40f, 2.40f}) {
+        addBox(m, {0.0f, 0.08f, side}, {0.32f, 0.20f, 0.32f}, f1Red);
+        addBox(m, {0.0f, 0.38f, side}, {0.26f, 0.12f, 0.26f}, f1White);
+        addBox(m, {0.0f, 1.45f, side}, {0.14f, 1.10f, 0.14f}, frameDark);
+    }
+
+    // Overhead steel truss beam
+    addBox(m, {0.0f, 2.55f, 0.0f}, {0.16f, 0.12f, 2.55f}, frameDark);
+
+    // Large double-sided F1 header board ("IGNIS GP", top half of atlas: v in [0.0, 0.5])
+    addBox(m, {0.0f, 2.05f, 0.0f}, {0.10f, 0.56f, 2.18f}, frameDark);
+    // Facing +X and -X so boat sees it approaching from either direction
+    addTexturedQuad(m,
+        { 0.105f, 1.54f,  2.10f},
+        { 0.105f, 1.54f, -2.10f},
+        { 0.105f, 2.56f, -2.10f},
+        { 0.105f, 2.56f,  2.10f},
+        0.0f, 0.00f, 1.0f, 0.50f);
+    addTexturedQuad(m,
+        {-0.105f, 1.54f, -2.10f},
+        {-0.105f, 1.54f,  2.10f},
+        {-0.105f, 2.56f,  2.10f},
+        {-0.105f, 2.56f, -2.10f},
+        0.0f, 0.00f, 1.0f, 0.50f);
+
+    // Start-gate red lights on top
+    for (int i = -2; i <= 2; ++i) {
+        addBox(m, {0.0f, 2.72f, static_cast<float>(i) * 0.45f}, {0.08f, 0.06f, 0.08f}, (i == 0) ? lampGlow : f1Red);
+    }
 
     return m;
 }

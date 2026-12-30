@@ -4,6 +4,7 @@
 
 #include "renderer.hpp"
 #include "water_sim.hpp"
+#include "banner_tex.hpp"
 
 #include <fstream>
 #include <set>
@@ -58,10 +59,11 @@ void Renderer::init(SDL_Window* win, uint32_t width, uint32_t height)
     createDescriptorSetLayout();
     createFieldResources();
     createDescriptorPoolAndSets();
+    createCommandPool();
+    createBannerTexture();
     createMeshResources();
     createGraphicsPipelines();
     createFramebuffers();
-    createCommandPool();
     createCommandBuffers();
     createSyncObjects();
 }
@@ -583,14 +585,16 @@ void Renderer::createDescriptorPoolAndSets()
 {
     vk::DescriptorPoolSize poolSize(
         vk::DescriptorType::eCombinedImageSampler,
-        static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT));
+        static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT + 1));
 
     descriptorPool = device.createDescriptorPool(
-        vk::DescriptorPoolCreateInfo({}, static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT), poolSize));
+        vk::DescriptorPoolCreateInfo({}, static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT + 1), poolSize));
 
-    std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
-    descriptorSets = device.allocateDescriptorSets(
+    std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT + 1, descriptorSetLayout);
+    auto allSets = device.allocateDescriptorSets(
         vk::DescriptorSetAllocateInfo(descriptorPool, layouts));
+    descriptorSets.assign(allSets.begin(), allSets.begin() + MAX_FRAMES_IN_FLIGHT);
+    bannerDescriptorSet = allSets[MAX_FRAMES_IN_FLIGHT];
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
         vk::DescriptorImageInfo imgInfo(
@@ -652,11 +656,96 @@ void Renderer::destroyMesh(GpuMesh& mesh)
     mesh = GpuMesh{};
 }
 
+void Renderer::createBannerTexture()
+{
+    BannerTextureData tex = buildF1BannerAtlas();
+    const vk::DeviceSize sz = tex.rgba.size();
+
+    VkBufferCreateInfo bufInfo{};
+    bufInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufInfo.size  = sz;
+    bufInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+    VmaAllocationCreateInfo bufAllocInfo{};
+    bufAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    bufAllocInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VkBuffer rawStaging = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = nullptr;
+    VmaAllocationInfo mapped{};
+    if (vmaCreateBuffer(allocator, &bufInfo, &bufAllocInfo, &rawStaging, &stagingAlloc, &mapped) != VK_SUCCESS)
+        throw std::runtime_error("Failed to create banner staging buffer.");
+    std::memcpy(mapped.pMappedData, tex.rgba.data(), static_cast<size_t>(sz));
+    vk::Buffer stagingBuf(rawStaging);
+
+    VkImageCreateInfo imgInfo{};
+    imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imgInfo.imageType     = VK_IMAGE_TYPE_2D;
+    imgInfo.format        = VK_FORMAT_R8G8B8A8_SRGB;
+    imgInfo.extent        = { tex.width, tex.height, 1 };
+    imgInfo.mipLevels     = 1;
+    imgInfo.arrayLayers   = 1;
+    imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+    imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    imgInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VmaAllocationCreateInfo imgAllocInfo{};
+    imgAllocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+    VkImage rawImg = VK_NULL_HANDLE;
+    if (vmaCreateImage(allocator, &imgInfo, &imgAllocInfo, &rawImg, &bannerAlloc, nullptr) != VK_SUCCESS)
+        throw std::runtime_error("Failed to create banner image.");
+    bannerImage = vk::Image(rawImg);
+
+    // One-shot copy to GPU
+    auto cmds = device.allocateCommandBuffers(
+        vk::CommandBufferAllocateInfo(commandPool, vk::CommandBufferLevel::ePrimary, 1));
+    vk::CommandBuffer cmd = cmds[0];
+    cmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+
+    vk::ImageMemoryBarrier toDst(
+        {}, vk::AccessFlagBits::eTransferWrite,
+        vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        bannerImage, vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, toDst);
+
+    vk::BufferImageCopy region(
+        0, 0, 0,
+        vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
+        vk::Offset3D{0, 0, 0},
+        vk::Extent3D{tex.width, tex.height, 1});
+    cmd.copyBufferToImage(stagingBuf, bannerImage, vk::ImageLayout::eTransferDstOptimal, region);
+
+    vk::ImageMemoryBarrier toRead(
+        vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead,
+        vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        bannerImage, vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {}, toRead);
+
+    cmd.end();
+    graphicsQueue.submit(vk::SubmitInfo({}, {}, cmd), nullptr);
+    graphicsQueue.waitIdle();
+    device.freeCommandBuffers(commandPool, cmd);
+    vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+
+    bannerImageView = device.createImageView(vk::ImageViewCreateInfo(
+        {}, bannerImage, vk::ImageViewType::e2D, vk::Format::eR8G8B8A8Srgb, {},
+        vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1)));
+
+    vk::DescriptorImageInfo descImg(fieldSampler, bannerImageView, vk::ImageLayout::eShaderReadOnlyOptimal);
+    device.updateDescriptorSets(vk::WriteDescriptorSet(
+        bannerDescriptorSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, descImg), {});
+}
+
 void Renderer::createMeshResources()
 {
     boatMesh = uploadMesh(buildBoatMesh());
     buoyMesh = uploadMesh(buildBuoyMesh());
     bargeMesh = uploadMesh(buildBargeMesh());
+    gantryMesh = uploadMesh(buildGantryMesh());
 }
 
 std::vector<uint8_t> Renderer::readShaderFile(const std::string& filename)
@@ -794,6 +883,7 @@ void Renderer::createGraphicsPipelines()
             vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, pos)),
             vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, normal)),
             vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32Sfloat, offsetof(MeshVertex, color)),
+            vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(MeshVertex, uv)),
         };
 
         vk::PipelineVertexInputStateCreateInfo meshInput({}, binding, attrs);
@@ -804,7 +894,7 @@ void Renderer::createGraphicsPipelines()
             sizeof(MeshPushConstants));
 
         meshPipelineLayout = device.createPipelineLayout(
-            vk::PipelineLayoutCreateInfo({}, {}, pushRange));
+            vk::PipelineLayoutCreateInfo({}, descriptorSetLayout, pushRange));
 
         vk::GraphicsPipelineCreateInfo info(
             {}, 2, stages, &meshInput, &inputAssembly, nullptr,
@@ -861,7 +951,8 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
                                      const WaterPushConstants& waterPush,
                                      const Mat4& boatModel,
                                      const Mat4& buoyModel,
-                                     const Mat4& bargeModel)
+                                     const Mat4& bargeModel,
+                                     const Mat4& gantryModel)
 {
     cmd.begin(vk::CommandBufferBeginInfo{});
 
@@ -951,6 +1042,7 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
 
     // 2. Draw 3D Boat & Buoy meshes
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, meshPipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, meshPipelineLayout, 0, bannerDescriptorSet, {});
 
     auto drawGpuMesh = [&](const GpuMesh& m, const Mat4& model) {
         MeshPushConstants mp{waterPush.viewProj, model};
@@ -968,6 +1060,7 @@ void Renderer::recordCommandBuffer(vk::CommandBuffer cmd, uint32_t imageIndex,
     drawGpuMesh(boatMesh, boatModel);
     drawGpuMesh(buoyMesh, buoyModel);
     drawGpuMesh(bargeMesh, bargeModel);
+    drawGpuMesh(gantryMesh, gantryModel);
 
     cmd.endRenderPass();
     cmd.end();
@@ -1004,7 +1097,8 @@ bool Renderer::draw(const WaterSim& sim,
                     const WaterPushConstants& waterPush,
                     const Mat4& boatModel,
                     const Mat4& buoyModel,
-                                     const Mat4& bargeModel)
+                                     const Mat4& bargeModel,
+                                     const Mat4& gantryModel)
 {
     if (framebufferResized) {
         recreateSwapchain();
@@ -1043,7 +1137,7 @@ bool Renderer::draw(const WaterSim& sim,
     sim.packRGBA16F(static_cast<uint16_t*>(fieldFrames[currentFrame].mapped));
 
     commandBuffers[currentFrame].reset();
-    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel, bargeModel);
+    recordCommandBuffer(commandBuffers[currentFrame], imageIndex, waterPush, boatModel, buoyModel, bargeModel, gantryModel);
 
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     vk::SubmitInfo submitInfo(
@@ -1144,6 +1238,9 @@ void Renderer::destroy()
     destroyMesh(boatMesh);
     destroyMesh(buoyMesh);
     destroyMesh(bargeMesh);
+    destroyMesh(gantryMesh);
+    if (bannerImageView) device.destroyImageView(bannerImageView);
+    if (bannerImage)     vmaDestroyImage(allocator, bannerImage, bannerAlloc);
 
     for (auto& f : fieldFrames) {
         if (f.imageView)     device.destroyImageView(f.imageView);

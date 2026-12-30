@@ -3,6 +3,7 @@ add_executable(ignis
     renderer.cpp
     water_sim.cpp
     boat_mesh.cpp
+    banner_tex.cpp
 )
 
 target_link_libraries(ignis PRIVATE

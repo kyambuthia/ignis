@@ -7,6 +7,7 @@ struct MeshVertex {
     float pos[3];
     float normal[3];
     float color[3];
+    float uv[2];
 };
 
 struct MeshData {
@@ -20,5 +21,8 @@ MeshData buildBoatMesh();
 // Procedural 3D floating navigation buoy
 MeshData buildBuoyMesh();
 
-// Procedural 3D floating billboard barge (in-world ad placement)
+// Procedural 3D F1-style floating billboard barge ("APEX MARINE")
 MeshData buildBargeMesh();
+
+// Procedural 3D F1-style overhead start/finish gantry arch ("IGNIS GP")
+MeshData buildGantryMesh();

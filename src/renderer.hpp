@@ -47,7 +47,8 @@ public:
               const WaterPushConstants& waterPush,
               const Mat4& boatModel,
               const Mat4& buoyModel,
-              const Mat4& bargeModel);
+              const Mat4& bargeModel,
+              const Mat4& gantryModel);
     void destroy();
 
     void requestResize();
@@ -86,6 +87,7 @@ private:
     void createDescriptorSetLayout();
     void createFieldResources();
     void createDescriptorPoolAndSets();
+    void createBannerTexture();
     void createMeshResources();
     void createGraphicsPipelines();
     void createFramebuffers();
@@ -109,7 +111,8 @@ private:
                                                  const WaterPushConstants& waterPush,
                                                  const Mat4& boatModel,
                                                  const Mat4& buoyModel,
-              const Mat4& bargeModel);
+              const Mat4& bargeModel,
+              const Mat4& gantryModel);
     void                     cleanupSwapchain();
     void                     recreateSwapchain();
 
@@ -154,6 +157,11 @@ private:
     GpuMesh                        boatMesh;
     GpuMesh                        buoyMesh;
     GpuMesh                        bargeMesh;
+    GpuMesh                        gantryMesh;
+    vk::Image                      bannerImage;
+    VmaAllocation                  bannerAlloc = nullptr;
+    vk::ImageView                  bannerImageView;
+    vk::DescriptorSet              bannerDescriptorSet;
 
     // pipelines
     vk::RenderPass                 renderPass;

@@ -251,7 +251,15 @@ int main()
         bargeModel = Mat4::mul(bargeModel, Mat4::rotateY(-bg.angle));
         bargeModel = Mat4::mul(bargeModel, Mat4::rotateZ(bg.pitch));
         bargeModel = Mat4::mul(bargeModel, Mat4::rotateX(bg.roll));
-        bargeModel = Mat4::mul(bargeModel, Mat4::scale(0.055f));
+        bargeModel = Mat4::mul(bargeModel, Mat4::scale(0.068f));
+
+        // F1 Overhead Gantry Arch positioned across the main channel
+        float gx = (sim.presetIndex() == 1) ? 0.28f : 0.30f;
+        float gy = (sim.presetIndex() == 1) ? 0.50f : 0.45f;
+        Vec3 gantryWorld = uvToWorld(gx, gy, kWaterPlaneY / kHeightScale);
+        Mat4 gantryModel = Mat4::translate(gantryWorld);
+        gantryModel = Mat4::mul(gantryModel, Mat4::rotateY(0.28f));
+        gantryModel = Mat4::mul(gantryModel, Mat4::scale(0.072f));
 
         WaterPushConstants waterPush{};
         waterPush.viewProj      = viewProj;
@@ -275,7 +283,7 @@ int main()
             SDL_SetWindowTitle(window, title);
         }
 
-        if (!renderer.draw(sim, waterPush, boatModel, buoyModel, bargeModel)) {
+        if (!renderer.draw(sim, waterPush, boatModel, buoyModel, bargeModel, gantryModel)) {
             std::cerr << "[Ignis] Renderer stopped: unrecoverable draw failure." << std::endl;
             running = false;
         }
